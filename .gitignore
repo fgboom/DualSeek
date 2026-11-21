@@ -1,0 +1,32 @@
+# Local tooling
+*.iml
+.gradle/
+.kotlin/
+.idea/
+.DS_Store
+
+# Build output and Android packages
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.apks
+*.xapk
+*.aar
+*.idsig
+
+# Local configuration and signing credentials
+local.properties
+.env
+.env.*
+!.env.example
+.aws/
+keystore.properties
+signing.properties
+secrets.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
