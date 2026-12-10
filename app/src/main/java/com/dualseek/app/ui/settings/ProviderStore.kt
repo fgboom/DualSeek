@@ -1,6 +1,7 @@
 package com.dualseek.app.ui.settings
 
 import android.content.Context
+import com.dualseek.app.network.DeepSeekThinking
 import com.dualseek.app.network.DefaultDeepSeekModel
 import com.dualseek.app.network.ModelKind
 import com.dualseek.app.network.ModelSelection
@@ -30,6 +31,7 @@ internal data class ProviderPreferences(
     val selections: Map<ModelKind, ModelSelection>,
     val voices: Map<String, VoiceCatalog> = emptyMap(),
     val builtInProxies: Map<String, ProviderProxy> = emptyMap(),
+    val deepSeekThinking: DeepSeekThinking = DeepSeekThinking.Off,
 )
 
 internal class ProviderStore(context: Context) {
@@ -77,6 +79,8 @@ internal class ProviderStore(context: Context) {
         val storedSelections = stored.optJSONObject("selections")
         val legacyCatalog = stored.optJSONObject("catalogs")
         val selections = ModelKind.entries.mapNotNull { kind ->
+            // Explicit null keeps a manually cleared Chat selection from being restored by the legacy fallback.
+            if (storedSelections?.has(kind.name) == true && storedSelections.isNull(kind.name)) return@mapNotNull null
             val selection = if (storedSelections != null) {
                 storedSelections.optJSONObject(kind.name)?.readSelection()
             } else if (kind == ModelKind.Chat) {
@@ -111,8 +115,17 @@ internal class ProviderStore(context: Context) {
             }
             catalog?.let { provider.id to it }
         }.toMap()
-        val state = ProviderPreferences(providers, models, selections, voices, builtInProxies)
-        if (storedModels == null || (savedVoices == null && stored.has("voices"))) write(state)
+        val savedThinking = stored.opt("deepSeekThinking")
+        val legacyThinkingModel = selections[ModelKind.Chat]?.takeIf { it.providerId == builtInDeepSeek.id }?.modelId
+            ?: DefaultDeepSeekModel
+        val effort = when (savedThinking) {
+            is JSONObject -> savedThinking.optString(legacyThinkingModel)
+            is String -> savedThinking
+            else -> null
+        }
+        val thinking = DeepSeekThinking.entries.firstOrNull { it.effort == effort } ?: DeepSeekThinking.Off
+        val state = ProviderPreferences(providers, models, selections, voices, builtInProxies, thinking)
+        if (storedModels == null || (savedVoices == null && stored.has("voices")) || savedThinking is JSONObject) write(state)
         return state
     }
 
@@ -132,6 +145,7 @@ internal class ProviderStore(context: Context) {
         }
         val selections = JSONObject()
         state.selections.forEach { (kind, selection) -> selections.put(kind.name, selection.toJson()) }
+        if (!selections.has(ModelKind.Chat.name)) selections.put(ModelKind.Chat.name, JSONObject.NULL)
         val voices = JSONObject()
         state.voices.forEach { (providerId, catalog) ->
             val entries = JSONArray()
@@ -140,6 +154,7 @@ internal class ProviderStore(context: Context) {
         }
         val data = JSONObject().put("providers", providers).put("models", models)
             .put("selections", selections).put("providerVoices", voices).put("builtInProxies", builtInProxies)
+            .put("deepSeekThinking", state.deepSeekThinking.effort)
         preferences.edit().putString("state", data.toString()).apply()
     }
 

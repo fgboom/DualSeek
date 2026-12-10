@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,20 +19,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +56,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -68,15 +71,33 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.dualseek.app.R
+import com.dualseek.app.network.ReplyPanelSettings
 import com.dualseek.app.ui.theme.DualSeekTheme
 import kotlinx.coroutines.launch
+
+@Composable
+internal fun ChatPageHost(
+    showChat: Boolean,
+    chat: @Composable () -> Unit,
+    page: @Composable () -> Unit,
+) {
+    Box(Modifier.fillMaxSize()) {
+        // Keep the scroll and drawer state alive while the full-screen page covers the chat.
+        Box(Modifier.layout { measurable, constraints ->
+            val chatPage = measurable.measure(constraints)
+            layout(chatPage.width, chatPage.height) {
+                if (showChat) chatPage.placeRelative(0, 0)
+            }
+        }) { chat() }
+        if (!showChat) page()
+    }
+}
 
 @Composable
 internal fun ChatHome(
     state: ChatHomeState,
     fontSize: Int,
     followSystemFont: Boolean = false,
-    supportsThinking: Boolean = true,
     characterName: String? = null,
     onOpenSettings: () -> Unit,
     onStartCall: () -> Unit,
@@ -85,8 +106,15 @@ internal fun ChatHome(
     onRequestReply: (retry: Boolean) -> Unit,
     onEditMessage: (String) -> Unit = {},
     onRegenerate: (String) -> Unit = {},
+    onViewPrompt: (String) -> Unit = {},
+    quickSymbols: List<String> = emptyList(),
+    highlightDialogue: Boolean = true,
+    replyPanelSettings: ReplyPanelSettings = ReplyPanelSettings(),
+    onOpenStorySummary: (String) -> Unit = {},
+    onChooseConversationModel: () -> Unit = {},
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val settingsDrawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var selection by remember(state.activeSessionId) { mutableStateOf<Set<String>?>(null) }
@@ -99,7 +127,7 @@ internal fun ChatHome(
         val drawerWidth = minOf(344.dp, maxWidth * 0.88f)
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = selection == null,
+            gesturesEnabled = selection == null && settingsDrawer.isClosed && settingsDrawer.targetValue == DrawerValue.Closed,
             scrimColor = Color.Black.copy(alpha = 0.20f),
             drawerContent = {
                 ModalDrawerSheet(
@@ -121,19 +149,36 @@ internal fun ChatHome(
                 }
             },
         ) {
-            ChatScreen(
-                state, fontSize, followSystemFont, supportsThinking, onRequestReply, onStartCall,
-                characterName = characterName,
-                onChooseCharacter = onChooseCharacter,
-                onOpenHistory = {
-                    focusManager.clearFocus()
-                    scope.launch { drawerState.open() }
-                },
-                selection = selection,
-                onSelectionChange = { selection = it },
-                onEditMessage = onEditMessage,
-                onRegenerate = onRegenerate,
-            )
+            ConversationSettingsDrawer(
+                drawer = settingsDrawer,
+                width = drawerWidth,
+                canOpenSummary = state.canSend && state.activeSessionId != null,
+                onOpenSummary = { state.activeSessionId?.let(onOpenStorySummary) },
+                onChooseModel = onChooseConversationModel,
+                onClose = { scope.launch { settingsDrawer.close() } },
+            ) {
+                ChatScreen(
+                    state, fontSize, followSystemFont, onRequestReply, onStartCall,
+                    characterName = characterName,
+                    onChooseCharacter = onChooseCharacter,
+                    onOpenHistory = {
+                        focusManager.clearFocus()
+                        scope.launch { drawerState.open() }
+                    },
+                    onOpenConversationSettings = {
+                        focusManager.clearFocus()
+                        scope.launch { settingsDrawer.open() }
+                    },
+                    selection = selection,
+                    onSelectionChange = { selection = it },
+                    onEditMessage = onEditMessage,
+                    onRegenerate = onRegenerate,
+                    onViewPrompt = onViewPrompt,
+                    quickSymbols = quickSymbols,
+                    highlightDialogue = highlightDialogue,
+                    replyPanelSettings = replyPanelSettings,
+                )
+            }
         }
     }
 }
@@ -143,16 +188,20 @@ private fun ChatScreen(
     state: ChatHomeState,
     fontSize: Int,
     followSystemFont: Boolean,
-    supportsThinking: Boolean,
     onRequestReply: (Boolean) -> Unit,
     onStartCall: () -> Unit,
     characterName: String?,
+    quickSymbols: List<String>,
+    highlightDialogue: Boolean,
+    replyPanelSettings: ReplyPanelSettings,
     onChooseCharacter: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenConversationSettings: () -> Unit,
     selection: Set<String>?,
     onSelectionChange: (Set<String>?) -> Unit,
     onEditMessage: (String) -> Unit,
     onRegenerate: (String) -> Unit,
+    onViewPrompt: (String) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     val messageStyle = chatMessageStyle(fontSize, followSystemFont)
@@ -176,11 +225,11 @@ private fun ChatScreen(
                     .widthIn(max = 640.dp)
                     .fillMaxSize()
                     .padding(horizontal = 16.dp)
-                    .padding(top = 6.dp, bottom = 12.dp),
+                    .padding(top = 2.dp, bottom = 6.dp),
             ) {
                 if (selection != null) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(start = 8.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -194,7 +243,7 @@ private fun ChatScreen(
                         }
                     }
                 } else Box(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     IconButton(onClick = onOpenHistory, modifier = Modifier.align(Alignment.CenterStart)) {
@@ -236,14 +285,11 @@ private fun ChatScreen(
                         IconButton(onClick = {
                             focusManager.clearFocus()
                             onStartCall()
-                        }) {
+                        }, enabled = !state.openingHistory) {
                             Icon(painterResource(R.drawable.ic_chat_call), stringResource(R.string.call_title))
                         }
-                        IconButton(onClick = {
-                            focusManager.clearFocus()
-                            state.startNewChat()
-                        }) {
-                            Icon(painterResource(R.drawable.ic_chat_new), stringResource(R.string.chat_new))
+                        IconButton(onClick = onOpenConversationSettings) {
+                            Icon(painterResource(R.drawable.ic_settings_gear), stringResource(R.string.chat_conversation_settings))
                         }
                     }
                 }
@@ -253,15 +299,26 @@ private fun ChatScreen(
                         Text(stringResource(R.string.history_save_retry), color = MaterialTheme.colorScheme.error)
                     }
                 }
-                val messages = state.messages
+                if (state.isGenerating && state.summaryActivity(sessionId) == SummaryActivity.Working) {
+                    Text(
+                        stringResource(R.string.summary_working),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                val messages = state.visibleMessages
                 if (messages.isEmpty()) {
                     Box(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        when (state.historyStatus) {
-                            HistoryStatus.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                            HistoryStatus.LoadError -> TextButton(onClick = state::retryHistory) {
+                        when {
+                            state.openingHistory && state.historyPageStatus == HistoryPageStatus.Failed ->
+                                TextButton(onClick = state::loadOlderMessages) { Text(stringResource(R.string.history_load_retry)) }
+                            state.openingHistory || state.historyStatus == HistoryStatus.Loading ->
+                                CircularProgressIndicator(Modifier.align(Alignment.Center))
+                            state.historyStatus == HistoryStatus.LoadError -> TextButton(onClick = state::retryHistory) {
                                 Text(stringResource(R.string.history_load_retry))
                             }
                             else -> Welcome()
@@ -271,10 +328,15 @@ private fun ChatScreen(
                     key(state.activeSessionId) {
                         ChatMessageList(
                             messages = messages,
+                            markdownDocuments = state.markdownDocuments,
+                            hasOlderMessages = state.hasOlderMessages,
+                            historyPageStatus = state.historyPageStatus,
+                            onLoadOlder = state::loadOlderMessages,
                             messageStyle = messageStyle,
                             onRetry = { onRequestReply(true) },
-                            assistantName = characterName,
-                            modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 16.dp),
+                            highlightDialogue = highlightDialogue,
+                            replyPanelSettings = replyPanelSettings,
+                            modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 6.dp),
                             actions = MessageActions(
                                 editable = editable,
                                 onEdit = { message -> onEditMessage(message.id) },
@@ -286,8 +348,14 @@ private fun ChatScreen(
                                     focusManager.clearFocus()
                                     onSelectionChange(setOf(id))
                                 },
+                                promptReplyId = if (state.isGenerating) null else state.latestReplyForPrompt,
+                                onViewPrompt = { id ->
+                                    focusManager.clearFocus()
+                                    onViewPrompt(id)
+                                },
                             ),
                             selection = selection,
+                            onChooseReply = state::insertIntoComposer,
                             onToggleSelection = { id ->
                                 val selected = selection.orEmpty()
                                 onSelectionChange(if (id in selected) selected - id else selected + id)
@@ -304,7 +372,8 @@ private fun ChatScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
                     ) { Text(stringResource(R.string.chat_delete_message)) }
                 } else {
-                    Composer(state, messageStyle, supportsThinking, onSend = { onRequestReply(false) })
+                    if (quickSymbols.isNotEmpty()) QuickSymbolBar(quickSymbols, state::insertIntoComposer)
+                    Composer(state, messageStyle, onSend = { onRequestReply(false) })
                 }
             }
         }
@@ -364,8 +433,25 @@ private fun Welcome() {
 }
 
 @Composable
-private fun Composer(state: ChatHomeState, messageStyle: TextStyle, supportsThinking: Boolean, onSend: () -> Unit) {
-    val canSend = state.canSend && !state.isGenerating && state.draft.isNotBlank()
+private fun QuickSymbolBar(symbols: List<String>, onInsert: (String) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (symbol in symbols) {
+            AssistChip(
+                onClick = { onInsert(symbol) },
+                label = { Text(symbol, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.widthIn(min = 36.dp, max = 120.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Composer(state: ChatHomeState, messageStyle: TextStyle, onSend: () -> Unit) {
+    val generating = state.isGenerating
+    val canSend = state.canSend && !state.openingHistory && !generating && state.draft.isNotBlank()
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -373,48 +459,35 @@ private fun Composer(state: ChatHomeState, messageStyle: TextStyle, supportsThin
         color = colors.surfaceContainerLow,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
-        Column {
-            TextField(
-                value = state.draft,
-                onValueChange = { state.draft = it },
-                modifier = Modifier.fillMaxWidth(),
-                textStyle = messageStyle,
-                placeholder = { Text(stringResource(R.string.chat_message_placeholder), style = messageStyle) },
-                maxLines = 4,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
-                    if (supportsThinking) {
-                        FilterChip(
-                            selected = state.thinkingEnabled,
-                            onClick = { state.thinkingEnabled = !state.thinkingEnabled },
-                            label = { Text(stringResource(R.string.chat_thinking)) },
-                        )
-                    }
+        TextField(
+            value = state.composerValue,
+            onValueChange = { state.composerValue = it },
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = messageStyle,
+            placeholder = { Text(stringResource(R.string.chat_message_placeholder), style = messageStyle) },
+            trailingIcon = {
+                FilledIconButton(
+                    onClick = if (generating) state::stopReply else onSend,
+                    enabled = generating || canSend,
+                    modifier = Modifier.padding(end = 6.dp),
+                ) {
+                    Icon(
+                        painterResource(if (generating) R.drawable.ic_chat_stop else R.drawable.ic_chat_send),
+                        contentDescription = stringResource(if (generating) R.string.chat_stop else R.string.chat_send),
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-                if (state.isGenerating) {
-                    OutlinedButton(onClick = state::stopReply) {
-                        Text(stringResource(R.string.chat_stop))
-                    }
-                } else {
-                    Button(onClick = onSend, enabled = canSend) {
-                        Text(stringResource(R.string.chat_send))
-                    }
-                }
-            }
-        }
+            },
+            maxLines = 4,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
     }
 }
 

@@ -62,7 +62,7 @@ class ProviderProxyTest {
             withTimeout(6000) {
                 assertEquals(listOf("test-model"), models.models(provider, "key"))
                 val connection = ChatConnection(provider, "test-model", "key")
-                assertEquals("ok", models.stream(connection, listOf(ChatMessage(MessageRole.User, "hello")), thinking = false)
+                assertEquals("ok", models.stream(connection, listOf(ChatMessage(MessageRole.User, "hello")))
                     .toList().joinToString("") { it.text })
                 val voice = VoiceService(provider, "test-model", "key", "voice")
                 assertEquals("transcript", speech.transcribe(voice, byteArrayOf(3, 4)))

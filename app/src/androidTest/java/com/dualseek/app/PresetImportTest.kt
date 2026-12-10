@@ -12,13 +12,19 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.dualseek.app.ui.settings.JsonImportException
 import com.dualseek.app.ui.settings.PresetImportScreen
 import com.dualseek.app.ui.settings.PresetState
+import com.dualseek.app.ui.settings.characterImportTemplate
+import com.dualseek.app.ui.settings.documentedJsonTemplate
+import com.dualseek.app.ui.settings.parseCharacterImport
 import com.dualseek.app.ui.settings.parsePresetImport
+import com.dualseek.app.ui.settings.parseWorldBookImport
 import com.dualseek.app.ui.settings.presetImportTemplate
+import com.dualseek.app.ui.settings.worldBookImportTemplate
 import com.dualseek.app.ui.theme.DualSeekTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,6 +41,7 @@ class PresetImportTest {
         assertEquals(listOf("回复方式", null, "本轮回复要求"), preset.rows.map { it?.title })
         assertEquals("先直接回答问题，需要时再补充说明。", preset.instructions.beforeHistory)
         assertEquals("保持语气自然，避免重复问题。", preset.instructions.afterHistory)
+        assertFalse(preset.toJson().has("historyIndex"))
     }
 
     @Test
@@ -56,7 +63,7 @@ class PresetImportTest {
         assertFalse(preset.isDefault)
         assertNotEquals(parsePresetImport(json).id, preset.id)
         assertNotEquals(preset.blocks[0].id, preset.blocks[1].id)
-        assertEquals(2, preset.historyIndex)
+        assertEquals(2, preset.leadingBlocks.size)
         assertFalse(preset.blocks[1].enabled)
         assertEquals("Be concise.", preset.instructions.beforeHistory)
     }
@@ -67,6 +74,10 @@ class PresetImportTest {
             parsePresetImport("""{"name":"Test","blocks":[],"historyIndex":1}""")
         }
         assertEquals(R.string.preset_import_invalid_history, invalidHistory.messageRes)
+        val duplicateHistory = assertThrows(JsonImportException::class.java) {
+            parsePresetImport("""{"name":"Test","blocks":[{"type":"history"},{"type":"history"}]}""")
+        }
+        assertEquals(R.string.preset_import_duplicate_history, duplicateHistory.messageRes)
 
         val invalidBlock = assertThrows(JsonImportException::class.java) {
             parsePresetImport("""{"name":"Test","blocks":[{"title":"One","text":"Fine"},{"title":"Two","text":42}]}""")
@@ -91,7 +102,7 @@ class PresetImportTest {
             compose.onNodeWithText(base.getString(R.string.json_import_copy_template)).performClick()
             val clipboard = base.getSystemService(ClipboardManager::class.java)
             val copiedText = compose.runOnIdle { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
-            assertEquals(presetImportTemplate, copiedText)
+            assertEquals(documentedJsonTemplate(presetImportTemplate, base.getString(R.string.preset_import_fields)), copiedText)
 
             val field = compose.onNodeWithText(base.getString(R.string.preset_import_input))
             val import = compose.onNodeWithText(base.getString(R.string.action_import))
@@ -105,11 +116,29 @@ class PresetImportTest {
             compose.runOnIdle {
                 val reloaded = PresetState(context)
                 assertEquals("示例预设", reloaded.presets.last().name)
-                assertEquals(1, reloaded.presets.last().historyIndex)
+                assertEquals(listOf("本轮回复要求"), reloaded.presets.last().trailingBlocks.map { it.title })
                 assertEquals(state.active.id, reloaded.active.id)
             }
         } finally {
             base.deleteSharedPreferences(preferencesName)
         }
+    }
+
+    @Test
+    fun documentedCharacterAndWorldBookTemplatesCanBePastedDirectly() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val character = documentedJsonTemplate(characterImportTemplate, context.getString(R.string.character_import_fields))
+        assertTrue(character.substringAfter("字段说明").contains("greeting ·"))
+        assertEquals("米拉", parseCharacterImport(character).name)
+
+        val worldBook = documentedJsonTemplate(worldBookImportTemplate, context.getString(R.string.world_book_import_fields))
+        val imported = parseWorldBookImport(worldBook)
+        assertEquals(4, imported.scanDepth)
+        assertEquals(listOf("白塔", "守夜人总部"), imported.entries.single().keywords)
+        assertTrue(imported.entries.single().canTriggerOthers)
+        val invalid = assertThrows(JsonImportException::class.java) {
+            parseWorldBookImport("""{"name":"A","entries":[{"name":"B","content":"C","keywords":[]}]}""")
+        }
+        assertEquals(1, invalid.position)
     }
 }

@@ -21,11 +21,12 @@ internal fun groupHistory(
     query: String,
     today: LocalDate,
     zone: ZoneId,
+    matchingUnloadedIds: Set<String> = emptySet(),
 ): Map<HistoryGroup, List<ChatSession>> {
     val search = query.trim()
     return sessions.asSequence()
         .filter { session ->
-            search.isEmpty() || session.title.contains(search, ignoreCase = true) ||
+            search.isEmpty() || session.id in matchingUnloadedIds || session.title.contains(search, ignoreCase = true) ||
                 session.messages.any { it.text.contains(search, ignoreCase = true) }
         }
         .sortedByDescending { it.updatedAt }

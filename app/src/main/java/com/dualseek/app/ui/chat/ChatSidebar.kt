@@ -80,7 +80,17 @@ internal fun ChatSidebar(
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val sessions = state.sessions
-    val groups = remember(sessions, query, today, zone) { groupHistory(sessions, query, today, zone) }
+    var matchingUnloadedIds by remember(sessions, query) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(sessions, query) {
+        try {
+            matchingUnloadedIds = state.findInUnloadedHistory(sessions, query)
+        } catch (_: android.database.SQLException) {
+            // The in-memory titles and messages remain searchable if a disk query fails.
+        }
+    }
+    val groups = remember(sessions, query, today, zone, matchingUnloadedIds) {
+        groupHistory(sessions, query, today, zone, matchingUnloadedIds)
+    }
     val firstGroup = HistoryGroup.entries.firstOrNull { it in groups }
     val selectedIds = selection.orEmpty()
     val managing = selection != null
@@ -126,6 +136,25 @@ internal fun ChatSidebar(
             }
         } else {
             HistorySearch(query, onChange = { query = it }, onSearch = { focusManager.clearFocus() })
+            Surface(
+                onClick = {
+                    state.startNewChat()
+                    onClose()
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceContainerLow,
+                contentColor = colors.onSurface,
+            ) {
+                Row(
+                    Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(painterResource(R.drawable.ic_chat_new), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text(stringResource(R.string.chat_new), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
         }
 
         LazyColumn(
@@ -170,7 +199,8 @@ internal fun ChatSidebar(
                 items(entries, key = { it.id }) { session ->
                     SessionRow(
                         title = session.title,
-                        active = menuId == null && session.id == state.activeSessionId,
+                        messageCount = session.messageCount,
+                        active = session.id == state.activeSessionId,
                         checked = if (managing) session.id in selectedIds else null,
                         menuOpen = menuId == session.id,
                         onClick = {
@@ -182,7 +212,7 @@ internal fun ChatSidebar(
                                 onClose()
                             }
                         },
-                        onLongClick = {
+                        onOptions = {
                             focusManager.clearFocus()
                             menuId = session.id
                         },
@@ -217,7 +247,7 @@ internal fun ChatSidebar(
                 onClick = onOpenSettings,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
-                color = colors.surfaceVariant,
+                color = Color.Transparent,
                 contentColor = colors.onSurface,
             ) {
                 Row(
@@ -228,7 +258,7 @@ internal fun ChatSidebar(
                     Icon(
                         painterResource(R.drawable.ic_settings_gear),
                         contentDescription = null,
-                        tint = colors.primary,
+                        tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                     Text(stringResource(R.string.settings_title), modifier = Modifier.weight(1f))
@@ -296,14 +326,16 @@ private fun HistorySearch(query: String, onChange: (String) -> Unit, onSearch: (
 @Composable
 private fun SessionRow(
     title: String,
+    messageCount: Int,
     active: Boolean,
     checked: Boolean?,
     menuOpen: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onOptions: () -> Unit,
     menu: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val hasOptions = checked == null && active
     val highlighted = checked == null && (active || menuOpen)
     val interaction = if (checked != null) {
         Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = { onClick() })
@@ -311,7 +343,7 @@ private fun SessionRow(
         Modifier.semantics { selected = active }.combinedClickable(
             role = Role.Button,
             onClick = onClick,
-            onLongClick = onLongClick,
+            onLongClick = onOptions,
             onLongClickLabel = stringResource(R.string.history_options),
         )
     }
@@ -321,7 +353,7 @@ private fun SessionRow(
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (highlighted) colors.secondaryContainer else Color.Transparent)
                 .then(interaction)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(start = 8.dp, end = if (hasOptions) 0.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -332,7 +364,24 @@ private fun SessionRow(
                 color = if (highlighted) colors.onSecondaryContainer else colors.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
             )
+            Text(
+                text = stringResource(R.string.history_message_count, messageCount),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+            )
+            if (hasOptions) {
+                IconButton(onClick = onOptions) {
+                    Icon(
+                        painterResource(R.drawable.ic_history_more),
+                        contentDescription = stringResource(R.string.history_options),
+                        tint = colors.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
         if (menuOpen) menu()
     }

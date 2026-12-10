@@ -3,16 +3,12 @@ package com.dualseek.app.ui.settings
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -25,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -45,6 +40,9 @@ import com.dualseek.app.ui.components.ChoiceRow
 import com.dualseek.app.ui.components.PageContent
 import com.dualseek.app.ui.components.PageRow
 import com.dualseek.app.ui.components.Panel
+import com.dualseek.app.ui.components.PanelDivider
+import com.dualseek.app.ui.components.PanelRow
+import com.dualseek.app.ui.components.ReorderMenu
 import com.dualseek.app.ui.components.PanelShape
 import com.dualseek.app.ui.components.formFieldColors
 import org.json.JSONObject
@@ -67,23 +65,21 @@ internal fun PresetListScreen(
             Panel {
                 PageRow(title = stringResource(R.string.preset_import), onClick = onImport)
             }
-            Panel {
-                Column(Modifier.selectableGroup()) {
-                    state.presets.forEachIndexed { index, preset ->
-                        if (index != 0) SettingsDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) {
-                                ChoiceRow(preset.name, state.active.id == preset.id) {
-                                    state.select(preset.id)
-                                }
+            Panel(Modifier.selectableGroup()) {
+                state.presets.forEachIndexed { index, preset ->
+                    if (index != 0) PanelDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            ChoiceRow(preset.name, state.active.id == preset.id) {
+                                state.select(preset.id)
                             }
-                            IconButton(onClick = { onEdit(preset.id) }, modifier = Modifier.padding(end = 6.dp)) {
-                                Icon(
-                                    painterResource(R.drawable.ic_history_rename),
-                                    contentDescription = stringResource(R.string.preset_edit_named, preset.name),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                        }
+                        IconButton(onClick = { onEdit(preset.id) }, modifier = Modifier.padding(end = 6.dp)) {
+                            Icon(
+                                painterResource(R.drawable.ic_history_rename),
+                                contentDescription = stringResource(R.string.preset_edit_named, preset.name),
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
@@ -99,6 +95,7 @@ internal fun PresetImportScreen(onBack: () -> Unit, onImport: (PromptPreset) -> 
         hint = R.string.preset_import_hint,
         inputLabel = R.string.preset_import_input,
         template = presetImportTemplate,
+        templateFields = R.string.preset_import_fields,
         parse = ::parsePresetImport,
         onBack = onBack,
         onImport = onImport,
@@ -151,6 +148,7 @@ internal fun PresetEditorScreen(
             onBack = onBack,
             onSave = { onSave(draft.copy(name = draft.name.trim())) },
             saveEnabled = draft.name.isNotBlank(),
+            hasUnsavedChanges = if (preset == null) draft.name.isNotEmpty() || draft.blocks.isNotEmpty() else draft != preset,
         ) {
             PageContent {
                 if (!draft.isDefault) {
@@ -159,7 +157,7 @@ internal fun PresetEditorScreen(
                 Panel {
                     val rows = draft.rows
                     rows.forEachIndexed { index, block ->
-                        if (index > 0) SettingsDivider()
+                        if (index > 0) PanelDivider()
                         key(block?.id ?: "history") {
                             PresetPromptRow(
                                 block = block,
@@ -214,6 +212,7 @@ private fun PromptBlockEditor(
         onBack = onBack,
         onSave = { onSave(PromptBlock(title.trim(), text, block?.enabled ?: true, id)) },
         saveEnabled = title.isNotBlank() && text.isNotBlank(),
+        hasUnsavedChanges = title != block?.title.orEmpty() || text != block?.text.orEmpty(),
     ) {
         PageContent {
             PresetField(title, R.string.preset_block_title, singleLine = true) { title = it }
@@ -240,54 +239,25 @@ private fun PresetPromptRow(
 ) {
     val title = block?.title ?: stringResource(R.string.preset_chat_history)
     val colors = MaterialTheme.colorScheme
-    var expanded by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val edit = if (block == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onEdit)
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (block?.enabled == true) colors.onSurface else colors.onSurfaceVariant,
-            modifier = Modifier.weight(1f).then(edit).padding(horizontal = 16.dp, vertical = 14.dp),
-        )
-        if (block != null) {
-            val label = stringResource(R.string.preset_enable_block, title)
-            Switch(
-                checked = block.enabled,
-                onCheckedChange = onToggle,
-                modifier = Modifier.semantics { contentDescription = label },
-            )
-        }
-        Box {
-            IconButton(onClick = { expanded = true }, enabled = canMoveUp || canMoveDown) {
-                Icon(
-                    painterResource(R.drawable.ic_preset_reorder),
-                    contentDescription = stringResource(R.string.preset_reorder, title),
-                    modifier = Modifier.size(20.dp),
-                )
+    val edit = if (block == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onEdit)
+    PanelRow(
+        title = title,
+        modifier = edit,
+        titleColor = if (block?.enabled == true) colors.onSurface else colors.onSurfaceVariant,
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (block != null) {
+                    val label = stringResource(R.string.preset_enable_block, title)
+                    Switch(
+                        checked = block.enabled,
+                        onCheckedChange = onToggle,
+                        modifier = Modifier.semantics { contentDescription = label },
+                    )
+                }
+                ReorderMenu(title, canMoveUp, canMoveDown, onMove)
             }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, shape = PanelShape) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.preset_move_up)) },
-                    enabled = canMoveUp,
-                    onClick = {
-                        expanded = false
-                        onMove(-1)
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.preset_move_down)) },
-                    enabled = canMoveDown,
-                    onClick = {
-                        expanded = false
-                        onMove(1)
-                    },
-                )
-            }
-        }
-    }
+        },
+    )
 }
 
 @Composable

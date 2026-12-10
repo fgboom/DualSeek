@@ -1,14 +1,19 @@
 package com.dualseek.app
 
+import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.dualseek.app.lore.WorldBook
+import com.dualseek.app.lore.WorldBookEntry
 import com.dualseek.app.ui.chat.ChatHistoryStore
 import com.dualseek.app.ui.chat.ChatHomeState
 import com.dualseek.app.ui.chat.MessageRole
 import com.dualseek.app.ui.settings.JsonImportException
+import com.dualseek.app.ui.settings.CharacterState
+import com.dualseek.app.ui.settings.WorldBookState
 import com.dualseek.app.ui.settings.characterImportTemplate
 import com.dualseek.app.ui.settings.parseCharacterImport
 import com.dualseek.app.ui.settings.readCharacterCard
@@ -33,8 +38,8 @@ class CharacterCardTest {
         val fenced = parseCharacterImport("```json\n$characterImportTemplate\n```")
 
         assertEquals("米拉", plain.name)
-        assertEquals("欢迎来到港口！你想先去哪里看看？", plain.opening)
-        assertTrue(plain.instructions.contains("米拉是港口向导"))
+        assertEquals("欢迎来到港口！你想先去哪里看看？", plain.opening())
+        assertTrue(plain.instructions().contains("米拉是港口向导"))
         assertNotEquals(plain.id, fenced.id)
         assertEquals(plain, fenced.copy(id = plain.id))
     }
@@ -53,6 +58,42 @@ class CharacterCardTest {
     }
 
     @Test
+    fun existingCharacterCanBindMultiplePersistedBooksAndUnbindADeletedBook() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefix = "world-book-test-${UUID.randomUUID()}"
+        val context = object : ContextWrapper(base) {
+            override fun getSharedPreferences(name: String, mode: Int) = base.getSharedPreferences("$prefix-$name", mode)
+        }
+        try {
+            context.getSharedPreferences("character_cards", 0).edit().putString(
+                "cards", """[{"id":"mira","name":"Mira","description":"A guide."}]""",
+            ).apply()
+            val characters = CharacterState(context)
+            val original = characters.cards.single()
+            assertTrue(original.worldBookIds.isEmpty())
+            val first = WorldBook("Harbor", scanDepth = 0, entries = listOf(
+                WorldBookEntry("History", "Harbor history.", listOf("harbor"), canTriggerOthers = true),
+            ))
+            val second = WorldBook("Islands", scanDepth = 10)
+            val books = WorldBookState(context)
+            books.save(first)
+            books.save(second)
+            val edited = original.copy(worldBookIds = listOf(first.id, second.id))
+            characters.save(edited)
+
+            assertEquals(listOf(first, second), WorldBookState(context).books)
+            assertEquals(edited, CharacterState(context).cards.single())
+            books.remove(first.id)
+            characters.removeWorldBook(first.id)
+            assertEquals(listOf(second), WorldBookState(context).books)
+            assertEquals(listOf(second.id), CharacterState(context).cards.single().worldBookIds)
+        } finally {
+            base.deleteSharedPreferences("$prefix-character_cards")
+            base.deleteSharedPreferences("$prefix-world_books")
+        }
+    }
+
+    @Test
     fun importsSillyTavernJsonAndPrefersV3MetadataInPng() {
         val v2 = """{"spec":"chara_card_v2","data":{"name":"V2","description":"A guide.","first_mes":"Hello, {{user}}."}}"""
         val v3 = """
@@ -62,7 +103,8 @@ class CharacterCardTest {
         """.trimIndent()
         val json = readCharacterCard(v2.byteInputStream())
         assertEquals("V2", json.name)
-        assertEquals("Hello, 用户.", json.opening)
+        assertEquals("Hello, 用户.", json.opening())
+        assertEquals("Hello, 林澄.", json.opening("林澄"))
 
         val bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
         val image = ByteArrayOutputStream()
@@ -80,7 +122,7 @@ class CharacterCardTest {
         assertEquals("Mira", imported.name)
         assertEquals(imported, parseCharacterImport(v3).copy(id = imported.id))
         assertEquals("Mira is a guide.\n\nCurious.\n\nAt the harbor.\n\nSpeak plainly.",
-            imported.instructions.substringAfter("\n\n"))
+            imported.instructions().substringAfter("\n\n"))
     }
 
     @Test

@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dualseek.app.network.ChatConnection
 import com.dualseek.app.network.ChatInstructions
+import com.dualseek.app.network.DeepSeekThinking
 import com.dualseek.app.network.ModelApiClient
 import com.dualseek.app.network.ModelKind
 import com.dualseek.app.network.ModelSelection
@@ -18,6 +19,7 @@ import com.dualseek.app.network.ProviderProxy
 import com.dualseek.app.network.ProviderVoice
 import com.dualseek.app.network.ServiceProvider
 import com.dualseek.app.network.SpeechApiClient
+import com.dualseek.app.network.builtInDeepSeek
 import com.dualseek.app.network.builtInProviders
 import com.dualseek.app.network.isBuiltIn
 import com.dualseek.app.network.supports
@@ -41,9 +43,6 @@ internal class ProviderSettingsState(context: Context) : ViewModel() {
         get() = builtInProviders.values.filter { it.listed }.map {
             it.provider.copy(proxy = saved.builtInProxies[it.provider.id])
         } + saved.customProviders
-    val selection: ModelSelection get() = saved.selections.getValue(ModelKind.Chat)
-    val selectedProvider: ServiceProvider get() = providers.first { it.id == selection.providerId }
-
     var ready by mutableStateOf(false)
         private set
     var saving by mutableStateOf(false)
@@ -62,11 +61,18 @@ internal class ProviderSettingsState(context: Context) : ViewModel() {
     fun hasKey(id: String): Boolean = !credentials[id].isNullOrBlank()
 
     fun connection(instructions: ChatInstructions = ChatInstructions()): ChatConnection? {
+        val selection = selection(ModelKind.Chat) ?: return null
+        return connectionFor(selection, instructions)
+    }
+
+    fun connectionFor(selection: ModelSelection, instructions: ChatInstructions = ChatInstructions()): ChatConnection? {
         if (!ready) return null
-        val provider = selectedProvider
+        val provider = providersFor(ModelKind.Chat).firstOrNull { it.id == selection.providerId } ?: return null
+        if (selection.modelId !in modelsFor(ModelKind.Chat, provider.id)) return null
         val key = credentials[provider.id].orEmpty()
         if (provider.isBuiltIn && key.isEmpty()) return null
-        return ChatConnection(provider, selection.modelId, key, instructions)
+        val thinking = if (provider.id == builtInDeepSeek.id) deepSeekThinking else DeepSeekThinking.Off
+        return ChatConnection(provider, selection.modelId, key, instructions, thinking)
     }
 
     fun voiceConnection(kind: ModelKind): VoiceService? {
@@ -151,6 +157,12 @@ internal class ProviderSettingsState(context: Context) : ViewModel() {
 
     fun modelsFor(kind: ModelKind, providerId: String): List<String> = saved.models[kind]?.get(providerId).orEmpty()
 
+    val deepSeekThinking: DeepSeekThinking get() = saved.deepSeekThinking
+
+    fun setDeepSeekThinking(effort: DeepSeekThinking) {
+        update(saved.copy(deepSeekThinking = effort))
+    }
+
     fun legacyVoiceModel(kind: ModelKind): String = if (selection(kind) == null) store.legacyVoiceModel(kind) else ""
 
     fun hasLocalCatalog(kind: ModelKind, provider: ServiceProvider): Boolean =
@@ -168,11 +180,24 @@ internal class ProviderSettingsState(context: Context) : ViewModel() {
     }
 
     fun addModels(kind: ModelKind, providerId: String, values: List<String>) {
+        replaceModels(kind, providerId, modelsFor(kind, providerId) + values)
+    }
+
+    fun removeModel(kind: ModelKind, providerId: String, modelId: String) {
+        replaceModels(kind, providerId, modelsFor(kind, providerId) - modelId)
+    }
+
+    fun replaceModels(kind: ModelKind, providerId: String, values: List<String>) {
         if (providersFor(kind).none { it.id == providerId }) return
         val byProvider = saved.models[kind].orEmpty()
-        val ids = (byProvider[providerId].orEmpty() + values.map(String::trim).filter(String::isNotEmpty)).distinct()
-        if (ids.isEmpty()) return
-        update(saved.copy(models = saved.models + (kind to (byProvider + (providerId to ids)))))
+        val ids = values.map(String::trim).filter(String::isNotEmpty).distinct()
+        val updated = if (ids.isEmpty()) byProvider - providerId else byProvider + (providerId to ids)
+        val models = if (updated.isEmpty()) saved.models - kind else saved.models + (kind to updated)
+        val active = selection(kind)
+        val selections = if (active?.providerId == providerId && active.modelId !in ids) {
+            saved.selections - kind
+        } else saved.selections
+        update(saved.copy(models = models, selections = selections))
     }
 
     fun voicesFor(providerId: String): VoiceCatalog = saved.voices[providerId] ?: VoiceCatalog()

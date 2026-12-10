@@ -8,6 +8,8 @@ import com.dualseek.app.R
 import com.dualseek.app.network.ChatConnection
 import com.dualseek.app.network.ModelApiClient
 import com.dualseek.app.network.ReplyException
+import com.dualseek.app.network.ReplyPrompt
+import com.dualseek.app.ui.chat.ContextSummarySettings
 import com.dualseek.app.network.SpeechApiClient
 import com.dualseek.app.network.SpeechHttpException
 import com.dualseek.app.network.VoiceService
@@ -23,8 +25,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,6 +52,7 @@ internal class VoiceCallState(
     private val audio: VoiceAudio,
     private val speech: SpeechApiClient = SpeechApiClient(),
     private val model: ModelApiClient = ModelApiClient(),
+    private val summarySettings: ContextSummarySettings? = null,
 ) {
     var running by mutableStateOf(false)
         private set
@@ -164,6 +166,7 @@ internal class VoiceCallState(
         var stage = R.string.call_recognition_failed
         var completed = false
         var interrupted = false
+        var sentPrompt: ReplyPrompt? = null
         try {
             replyPhase = CallPhase.Recognizing
             val text = withContext(Dispatchers.IO) { speech.transcribe(sttService, wav) }
@@ -172,15 +175,16 @@ internal class VoiceCallState(
             if (!isLatest()) return
             replyPhase = CallPhase.Replying
             stage = R.string.call_reply_failed
-            val context = chat.messagesFor(conversationId)
+            val prompt = chat.conversationPrompt(
+                conversationId, chat.fullMessagesFor(conversationId), chatService, summarySettings, voiceCall = true,
+            )
+            sentPrompt = prompt
 
             coroutineScope {
                 val sentences = Channel<String>(3)
                 launch {
                     try {
-                        val pcm = flow {
-                            for (sentence in sentences) emitAll(speech.synthesize(ttsService, sentence))
-                        }
+                        val pcm = speech.synthesizeReply(ttsService, sentences.receiveAsFlow())
                         audio.play(pcm) {
                             withContext(Dispatchers.Main.immediate) {
                                 playing.set(true)
@@ -196,7 +200,7 @@ internal class VoiceCallState(
 
                 try {
                     val chunks = SpeechChunks()
-                    model.stream(chatService, context, thinking = false, voiceCall = true).collect { delta ->
+                    model.stream(chatService, prompt).collect { delta ->
                         if (delta.text.isNotEmpty()) {
                             val current = answer ?: ChatMessage(MessageRole.Assistant, "", status = ReplyStatus.Streaming)
                             answer = current.copy(text = current.text + delta.text)
@@ -223,7 +227,7 @@ internal class VoiceCallState(
             finishedAnswer?.takeIf { it.text.isNotBlank() }?.let { current ->
                 val status = if (completed && !interrupted) ReplyStatus.Complete else ReplyStatus.VoiceInterrupted
                 val reply = current.copy(status = status)
-                chat.appendCallMessage(conversationId, reply)
+                chat.appendCallMessage(conversationId, reply, sentPrompt)
             }
             playing.set(false)
             replyPhase = null

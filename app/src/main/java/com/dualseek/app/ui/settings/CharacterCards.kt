@@ -22,16 +22,19 @@ internal data class CharacterCard(
     val greeting: String = "",
     val id: String = UUID.randomUUID().toString(),
     val legacyAvatar: String? = null,
+    val worldBookIds: List<String> = emptyList(),
 ) {
-    val instructions: String
-        get() = listOf("你正在扮演角色「$name」。", expand(description)).filter(String::isNotBlank).joinToString("\n\n")
+    fun instructions(userName: String? = null): String =
+        listOf("你正在扮演角色「$name」。", expand(description, userName)).filter(String::isNotBlank).joinToString("\n\n")
 
-    val opening: String get() = expand(greeting)
+    fun opening(userName: String? = null): String = expand(greeting, userName)
 
-    private fun expand(text: String): String = text
-        .replace("{{user}}", "用户", ignoreCase = true)
-        .replace("{{char}}", name, ignoreCase = true)
+    private fun expand(text: String, userName: String?): String = characterMacro.replace(text) {
+        if (it.groupValues[1].equals("user", ignoreCase = true)) userName ?: "用户" else name
+    }
 }
+
+private val characterMacro = Regex("\\{\\{(user|char)\\}\\}", RegexOption.IGNORE_CASE)
 
 internal class CharacterState(context: Context) : ViewModel() {
     private val preferences = context.getSharedPreferences("character_cards", Context.MODE_PRIVATE)
@@ -46,16 +49,25 @@ internal class CharacterState(context: Context) : ViewModel() {
 
     fun remove(id: String) = persist(cards.filterNot { it.id == id })
 
+    fun removeWorldBook(id: String) {
+        val updated = cards.map { card ->
+            if (id in card.worldBookIds) card.copy(worldBookIds = card.worldBookIds - id) else card
+        }
+        if (updated != cards) persist(updated)
+    }
+
     private fun load(): List<CharacterCard> = try {
         val items = JSONArray(preferences.getString("cards", null) ?: "[]")
         List(items.length()) { index ->
             val item = items.getJSONObject(index)
+            val worldBookIds = item.optJSONArray("worldBookIds") ?: JSONArray()
             CharacterCard(
                 name = item.getString("name"),
                 description = item.getString("description"),
                 greeting = item.optString("greeting"),
                 id = item.getString("id"),
                 legacyAvatar = (item.opt("avatar") as? String)?.takeIf(String::isNotEmpty),
+                worldBookIds = List(worldBookIds.length(), worldBookIds::getString).distinct(),
             )
         }
     } catch (_: JSONException) {
@@ -66,6 +78,7 @@ internal class CharacterState(context: Context) : ViewModel() {
         val items = JSONArray(updated.map {
             JSONObject().put("id", it.id).put("name", it.name).put("description", it.description)
                 .put("greeting", it.greeting).put("avatar", it.legacyAvatar)
+                .put("worldBookIds", JSONArray(it.worldBookIds))
         })
         preferences.edit().putString("cards", items.toString()).apply()
         cards = updated

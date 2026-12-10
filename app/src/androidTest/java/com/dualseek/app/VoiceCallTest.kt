@@ -3,6 +3,7 @@ package com.dualseek.app
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.dualseek.app.network.ChatConnection
+import com.dualseek.app.network.DeepSeekThinking
 import com.dualseek.app.network.ModelApiClient
 import com.dualseek.app.network.SpeechApiClient
 import com.dualseek.app.network.VoiceService
@@ -20,7 +21,9 @@ import com.dualseek.app.ui.chat.ChatMessage
 import com.dualseek.app.ui.chat.ChatSession
 import com.dualseek.app.ui.chat.MessageRole
 import com.dualseek.app.ui.chat.ReplyStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +46,7 @@ import okio.buffer
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,7 +55,9 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class VoiceCallTest {
@@ -94,6 +100,7 @@ class VoiceCallTest {
         val requests = LinkedBlockingQueue<Request>()
         val modelCancelled = AtomicBoolean()
         val speechCancelled = AtomicBoolean()
+        val historyDeleted = AtomicBoolean()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests.add(request)
@@ -109,7 +116,11 @@ class VoiceCallTest {
                 ))
                 "/v1/text-to-speech/test-voice/stream" -> response(request, openBody(
                     byteArrayOf(0, 64, 32, 0), "audio/pcm", { chain.call().isCanceled() }, speechCancelled,
-                ))
+                )).newBuilder().header("History-Item-Id", "interrupted-item").build()
+                "/v1/history/interrupted-item" -> {
+                    historyDeleted.set(true)
+                    response(request, """{"status":"ok"}""".toResponseBody("application/json".toMediaType()))
+                }
                 else -> throw IOException("Unexpected endpoint")
             }
         }.build()
@@ -133,11 +144,10 @@ class VoiceCallTest {
             val current = ChatSession("current", previousMessages, 2)
             val other = ChatSession("other", listOf(ChatMessage(MessageRole.User, "另一个会话")), 1)
             val chat = ChatHomeState(initialSessions = listOf(current, other)).apply {
-                thinkingEnabled = true
                 openSession(current.id)
             }
             val call = VoiceCallState(
-                this, chat, ChatConnection(builtInDeepSeek, "deepseek-flash", "test-key"),
+                this, chat, ChatConnection(builtInDeepSeek, "deepseek-flash", "test-key", deepSeekThinking = DeepSeekThinking.Max),
                 service("doubao-stt", "bigmodel"),
                 service("elevenlabs", "eleven_flash_v2_5", "test-voice"),
                 audio, SpeechApiClient(http), ModelApiClient(http),
@@ -156,20 +166,20 @@ class VoiceCallTest {
                     events.send(MicEvent.SpeechStarted)
                 }
                 await {
-                    modelCancelled.get() && speechCancelled.get() &&
+                    modelCancelled.get() && speechCancelled.get() && historyDeleted.get() &&
                         chat.messagesFor(current.id).lastOrNull()?.status == ReplyStatus.VoiceInterrupted
                 }
                 assertEquals(if (manual) CallPhase.Listening else CallPhase.Capturing, call.phase)
                 assertTrue(call.running)
                 assertEquals(previousMessages.map { it.text } + listOf("你好", "你好！"), call.subtitles.map { it.text })
                 assertEquals(other.messages, chat.messagesFor(other.id))
-                assertTrue(chat.thinkingEnabled)
 
                 val stt = requests.remove()
                 assertEquals("volc.bigasr.auc_turbo", stt.header("X-Api-Resource-Id"))
                 assertEquals("test-key", stt.header("X-Api-Key"))
                 val request = requests.remove()
                 assertEquals("disabled", body(request).getJSONObject("thinking").getString("type"))
+                assertFalse(body(request).has("output_config"))
                 val messages = body(request).getJSONArray("messages")
                 assertEquals(listOf("以后叫我小林", "好的，小林。", "你好"),
                     (0 until messages.length()).map { messages.getJSONObject(it).getString("content") })
@@ -178,11 +188,83 @@ class VoiceCallTest {
                 val tts = requests.remove()
                 assertEquals("pcm_24000", tts.url.queryParameter("output_format"))
                 assertEquals("你好！", body(tts).getString("text"))
+                val delete = requests.remove()
+                assertEquals("DELETE", delete.method)
+                assertEquals("/v1/history/interrupted-item", delete.url.encodedPath)
+                assertEquals(tts.header("xi-api-key"), delete.header("xi-api-key"))
             } finally {
                 events.close()
                 call.stop()
             }
         }
+    }
+
+    @Test
+    fun elevenLabsWaitsForTheWholeReplyThenLooksUpAndDeletesItsHistoryItems() = runBlocking {
+        val requests = LinkedBlockingQueue<Request>()
+        val deleteAttempts = AtomicInteger()
+        val otherItemDeleted = AtomicBoolean()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests.add(request)
+            when (request.url.encodedPath) {
+                "/v1/text-to-speech/test-voice/stream" -> response(
+                    request, byteArrayOf(1, 2).toResponseBody("audio/pcm".toMediaType()),
+                ).newBuilder().header("request-id", body(request).getString("text")).build()
+                "/v1/history" -> response(request, """{"history":[
+                    {"request_id":"different-generation","history_item_id":"unrelated-item"},
+                    {"request_id":"first","history_item_id":"first-item"},
+                    {"request_id":"second","history_item_id":"second-item"}
+                ]}""".toResponseBody("application/json".toMediaType()))
+                "/v1/history/first-item" -> response(
+                    request, """{"status":"ok"}""".toResponseBody("application/json".toMediaType()),
+                ).let { if (deleteAttempts.incrementAndGet() == 1) it.newBuilder().code(503).build() else it }
+                "/v1/history/second-item" -> {
+                    otherItemDeleted.set(true)
+                    response(request, """{"status":"ok"}""".toResponseBody("application/json".toMediaType()))
+                }
+                else -> throw IOException("Unexpected endpoint")
+            }
+        }.build()
+
+        val speech = SpeechApiClient(http)
+        val service = service("elevenlabs", "eleven_flash_v2_5", "test-voice")
+        val audioReceived = CompletableDeferred<Unit>()
+        val finishReply = CompletableDeferred<Unit>()
+        val audio = async {
+            speech.synthesizeReply(service, flow {
+                emit("first")
+                emit("second")
+                audioReceived.complete(Unit)
+                finishReply.await()
+            }).toList()
+        }
+        withTimeout(5000) { audioReceived.await() }
+        val firstTts = requests.remove()
+        val secondTts = requests.remove()
+        assertEquals("first", body(firstTts).getString("text"))
+        assertEquals("second", body(secondTts).getString("text"))
+        assertEquals(null, requests.poll(250, TimeUnit.MILLISECONDS))
+
+        finishReply.complete(Unit)
+        val chunks = withTimeout(5000) { audio.await() }
+        assertEquals(2, chunks.size)
+        chunks.forEach { assertArrayEquals(byteArrayOf(1, 2), it) }
+        await { deleteAttempts.get() == 2 && otherItemDeleted.get() }
+
+        val lookup = requests.remove()
+        assertEquals("GET", lookup.method)
+        assertEquals("/v1/history", lookup.url.encodedPath)
+        assertEquals("TTS", lookup.url.queryParameter("source"))
+        assertEquals("test-voice", lookup.url.queryParameter("voice_id"))
+        for (item in listOf("first-item", "first-item", "second-item")) {
+            val delete = requests.remove()
+            assertEquals("DELETE", delete.method)
+            assertEquals("/v1/history/$item", delete.url.encodedPath)
+            assertEquals(firstTts.url.host, delete.url.host)
+            assertEquals(firstTts.header("xi-api-key"), delete.header("xi-api-key"))
+        }
+        assertTrue(requests.isEmpty())
     }
 
     @Test

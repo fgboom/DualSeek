@@ -2,7 +2,6 @@ package com.dualseek.app.network
 
 import com.dualseek.app.ui.chat.ChatMessage
 import com.dualseek.app.ui.chat.ReplyFailure
-import com.dualseek.app.ui.chat.ReplyStatus
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
@@ -37,8 +36,12 @@ internal class ModelApiClient(
     fun stream(
         connection: ChatConnection,
         messages: List<ChatMessage>,
-        thinking: Boolean,
         voiceCall: Boolean = false,
+    ): Flow<ReplyDelta> = stream(connection, prepareReplyPrompt(connection, messages, voiceCall))
+
+    fun stream(
+        connection: ChatConnection,
+        prompt: ReplyPrompt,
     ): Flow<ReplyDelta> = callbackFlow {
         val provider = connection.provider
         val format = requireNotNull(provider.format)
@@ -54,7 +57,7 @@ internal class ModelApiClient(
                 else bearer(connection.apiKey)
             }
             .header("Accept", "text/event-stream")
-            .post(requestBody(connection, messages, thinking, voiceCall).toRequestBody("application/json".toMediaType()))
+            .post(requestBody(connection, prompt).toRequestBody("application/json".toMediaType()))
             .build()
         val call = http.newBuilder().routeThrough(provider).build().newCall(request)
         call.enqueue(object : Callback {
@@ -142,40 +145,37 @@ private fun Request.Builder.bearer(key: String): Request.Builder =
 
 private fun JSONObject.string(name: String): String = opt(name) as? String ?: ""
 
-private const val callInstructions = "你正在和用户语音通话。请用自然、简短、适合直接朗读的语言回答，避免 Markdown、表情符号和舞台动作。"
-
 private fun requestBody(
     connection: ChatConnection,
-    messages: List<ChatMessage>,
-    thinking: Boolean,
-    voiceCall: Boolean,
+    prompt: ReplyPrompt,
 ): String {
     val format = requireNotNull(connection.provider.format)
-    val instructions = listOf(
-        connection.instructions.beforeHistory,
-        connection.instructions.character,
-        if (voiceCall) callInstructions else "",
-    )
-        .filter(String::isNotBlank).joinToString("\n\n")
+    val voiceCall = prompt.voiceCall
+    val leading = prompt.parts.takeWhile { it.kind.messageRole == null && !it.kind.afterHistory }
+    val instructions = leading.joinToString("\n\n") { it.text }
     val history = JSONArray()
     if (instructions.isNotEmpty() && format == ProviderFormat.ChatCompletions) {
         history.put(JSONObject().put("role", "system").put("content", instructions))
     }
-    messages.filter { it.status == ReplyStatus.Complete && it.text.isNotBlank() }.forEach { message ->
-        history.put(JSONObject().put("role", message.role.wireName).put("content", message.text))
-    }
-    val tail = connection.instructions.afterHistory
-    if (tail.isNotBlank()) {
+    for (part in prompt.parts.drop(leading.size)) {
         // DeepSeek's Messages endpoint takes system instructions only in the top-level field.
-        val role = if (format == ProviderFormat.DeepSeek) "user" else "system"
-        val text = if (format == ProviderFormat.DeepSeek) "本轮回复要求\n\n$tail" else tail
-        history.put(JSONObject().put("role", role).put("content", text))
+        val role = part.kind.messageRole?.wireName ?: if (format == ProviderFormat.DeepSeek) "user" else "system"
+        history.put(JSONObject().put("role", role).put("content", part.text))
     }
     val body = JSONObject().put("model", connection.model).put("stream", true)
     when (format) {
-        ProviderFormat.DeepSeek -> body.put("messages", history).put("max_tokens", 4096)
-            .put("thinking", JSONObject().put("type", if (thinking && !voiceCall) "enabled" else "disabled"))
-            .apply { if (instructions.isNotEmpty()) put("system", instructions) }
+        ProviderFormat.DeepSeek -> {
+            val effort = if (voiceCall) DeepSeekThinking.Off else connection.deepSeekThinking
+            val enabled = effort != DeepSeekThinking.Off
+            body.put("messages", history)
+                .put("thinking", JSONObject().put("type", if (enabled) "enabled" else "disabled"))
+            if (enabled) {
+                body.put("output_config", JSONObject().put("effort", effort.effort))
+            } else {
+                body.put("max_tokens", 4096)
+            }
+            if (instructions.isNotEmpty()) body.put("system", instructions)
+        }
         ProviderFormat.ChatCompletions -> body.put("messages", history)
             .apply {
                 if (voiceCall) {

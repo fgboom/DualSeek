@@ -35,6 +35,8 @@ internal data class MessageActions(
     val onEdit: (ChatMessage) -> Unit,
     val onRegenerate: (String) -> Unit,
     val onBeginDelete: (String) -> Unit,
+    val promptReplyId: String? = null,
+    val onViewPrompt: (String) -> Unit = {},
 )
 
 @Composable
@@ -59,6 +61,12 @@ internal fun MessageOptions(
             MessageOption(R.string.chat_regenerate, R.drawable.ic_chat_regenerate, enabled = actions.editable) {
                 onDismiss()
                 actions.onRegenerate(message.id)
+            }
+        }
+        if (message.id == actions.promptReplyId) {
+            MessageOption(R.string.chat_view_prompt, R.drawable.ic_history_search, enabled = true) {
+                onDismiss()
+                actions.onViewPrompt(message.id)
             }
         }
         HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outlineVariant)

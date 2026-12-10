@@ -7,6 +7,9 @@ import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
@@ -42,6 +45,8 @@ internal class SpeechApiClient(
         .retryOnConnectionFailure(false)
         .build(),
 ) {
+    private val elevenLabsHistory = ElevenLabsHistory(http)
+
     suspend fun voices(provider: ServiceProvider, apiKey: String): List<ProviderVoice> {
         require(provider.supportsVoiceDiscovery && apiKey.isNotBlank())
         val elevenLabs = provider.id == "elevenlabs"
@@ -149,8 +154,19 @@ internal class SpeechApiClient(
         }.single()
     }
 
+    fun synthesize(service: VoiceService, text: String): Flow<ByteArray> = synthesizeReply(service, flowOf(text))
+
+    fun synthesizeReply(service: VoiceService, sentences: Flow<String>): Flow<ByteArray> = flow {
+        val history = if (service.provider.id == "elevenlabs") elevenLabsHistory.Reply(service) else null
+        try {
+            sentences.collect { emitAll(synthesizeSegment(service, it, history)) }
+        } finally {
+            history?.finish()
+        }
+    }
+
     // Providers are asked to return signed 16-bit little-endian mono PCM at 24 kHz.
-    fun synthesize(service: VoiceService, text: String): Flow<ByteArray> {
+    private fun synthesizeSegment(service: VoiceService, text: String, history: ElevenLabsHistory.Reply?): Flow<ByteArray> {
         val voice = requireNotNull(service.voice)
         val base = service.provider.baseUrl
         val builder = Request.Builder()
@@ -173,7 +189,7 @@ internal class SpeechApiClient(
                 .json(JSONObject().put("input", text).put("voice", voice)
                     .put("model", service.model).put("response_format", "pcm"))
         }
-        return exchange<ByteArray>(service.provider, builder.build()) { response ->
+        return exchange<ByteArray>(service.provider, builder.build(), history) { response ->
             val body = requireNotNull(response.body)
             val type = body.contentType()
             if (id != "doubao-tts" && type != null &&
@@ -204,11 +220,14 @@ internal class SpeechApiClient(
     private fun <T> exchange(
         provider: ServiceProvider,
         request: Request,
+        history: ElevenLabsHistory.Reply? = null,
         consume: ProducerScope<T>.(Response) -> Unit,
     ): Flow<T> = callbackFlow {
         val call = http.newBuilder().routeThrough(provider).build().newCall(request)
+        history?.segmentStarted()
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
+                history?.segmentFinished(null)
                 close(e)
             }
 
@@ -221,6 +240,8 @@ internal class SpeechApiClient(
                     close()
                 } catch (error: Exception) {
                     close(error)
+                } finally {
+                    history?.segmentFinished(response.takeIf { it.isSuccessful })
                 }
             }
         })

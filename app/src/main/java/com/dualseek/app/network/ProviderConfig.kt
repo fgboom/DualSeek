@@ -1,9 +1,11 @@
 package com.dualseek.app.network
 
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.dualseek.app.lore.WorldBook
 
 internal enum class ProviderFormat { DeepSeek, ChatCompletions, Responses }
 internal enum class ModelKind { Chat, Tts, Stt }
+internal enum class DeepSeekThinking(val effort: String) { Off("none"), Low("low"), High("high"), Max("max") }
 
 internal data class ServiceProvider(
     val id: String,
@@ -19,6 +21,9 @@ internal data class ChatInstructions(
     val beforeHistory: String = "",
     val afterHistory: String = "",
     val character: String = "",
+    val worldBooks: List<WorldBook> = emptyList(),
+    val userProfile: String = "",
+    val replyPanels: ReplyPanelSettings? = null,
 )
 
 internal class ChatConnection(
@@ -26,6 +31,7 @@ internal class ChatConnection(
     val model: String,
     val apiKey: String,
     val instructions: ChatInstructions = ChatInstructions(),
+    val deepSeekThinking: DeepSeekThinking = DeepSeekThinking.Off,
 )
 
 internal data class BuiltInProvider(

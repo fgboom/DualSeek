@@ -10,7 +10,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledTonalIconButton
@@ -50,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -58,6 +55,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -66,12 +64,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.dualseek.app.R
-import com.dualseek.app.network.ChatInstructions
+import com.dualseek.app.network.ChatConnection
 import com.dualseek.app.network.ModelKind
 import com.dualseek.app.ui.chat.ChatHomeState
+import com.dualseek.app.ui.chat.ChatMessage
 import com.dualseek.app.ui.chat.HistoryStatus
 import com.dualseek.app.ui.chat.MarkdownReply
 import com.dualseek.app.ui.chat.MessageRole
+import com.dualseek.app.ui.chat.ContextSummarySettings
 import com.dualseek.app.ui.chat.chatMessageStyle
 import com.dualseek.app.ui.settings.ProviderSettingsState
 
@@ -79,22 +79,23 @@ import com.dualseek.app.ui.settings.ProviderSettingsState
 internal fun VoiceCallScreen(
     connections: ProviderSettingsState,
     chat: ChatHomeState,
-    instructions: ChatInstructions,
+    chatService: ChatConnection?,
     fontSize: Int,
     followSystemFont: Boolean,
     lifecycle: Lifecycle,
     onEnd: () -> Unit,
     onSettings: () -> Unit,
+    summarySettings: ContextSummarySettings? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val chatService = connections.connection(instructions)
     val stt = connections.voiceConnection(ModelKind.Stt)
     val tts = connections.voiceConnection(ModelKind.Tts)
     val ready = connections.ready && chat.canSend
     val call = remember(ready) {
         if (ready && chatService != null && stt != null && tts != null) {
-            VoiceCallState(scope, chat, chatService, stt, tts, CallAudio(context.applicationContext))
+            VoiceCallState(scope, chat, chatService, stt, tts, CallAudio(context.applicationContext),
+                summarySettings = summarySettings)
         } else null
     }
 
@@ -133,22 +134,21 @@ internal fun VoiceCallScreen(
         }
     }
 
-    val dark = isSystemInDarkTheme()
-    val gradient = if (dark) {
-        listOf(Color(0xFF20283F), Color(0xFF203044), Color(0xFF143939))
-    } else {
-        listOf(Color(0xFFF2E8F7), Color(0xFFE8EFFA), Color(0xFFDAF3EE))
-    }
     val colors = MaterialTheme.colorScheme
-    val secondary = if (dark) Color(0xFFB9C9DB) else Color(0xFF4D5C72)
-    val userSubtitleColor = if (dark) Color(0xFF9EACC0) else Color(0xFF5C687C)
-    val assistantSubtitleColor = if (dark) Color(0xFFF0F5FA) else Color(0xFF18232F)
-    val subtitles = call?.subtitles ?: chat.messages.filter { it.text.isNotBlank() }
-    val messageStyle = chatMessageStyle(fontSize, followSystemFont)
-    val list = rememberLazyListState()
-    LaunchedEffect(subtitles.size, subtitles.lastOrNull()?.text?.length) {
-        if (subtitles.isNotEmpty() && list.firstVisibleItemIndex == 0) list.scrollToItem(0)
+    val gradient = listOf(colors.surfaceContainer, colors.background, colors.surfaceContainerHigh)
+    val secondary = colors.onSurfaceVariant
+    val sessionId = chat.activeSessionId
+    val unloadedCount = chat.unloadedCountFor(sessionId)
+    var earlierSubtitles by remember(sessionId, unloadedCount) { mutableStateOf(emptyList<ChatMessage>()) }
+    LaunchedEffect(sessionId, unloadedCount) {
+        try {
+            earlierSubtitles = chat.unloadedMessagesFor(sessionId).filter { it.text.isNotBlank() }
+        } catch (_: android.database.SQLException) {
+            // Recent messages and new subtitles can still be displayed.
+        }
     }
+    val subtitles = earlierSubtitles + (call?.subtitles ?: chat.messages.filter { it.text.isNotBlank() })
+    val messageStyle = chatMessageStyle(fontSize, followSystemFont)
 
     Box(
         Modifier.fillMaxSize().background(Brush.verticalGradient(gradient)).windowInsetsPadding(WindowInsets.safeDrawing),
@@ -164,31 +164,22 @@ internal fun VoiceCallScreen(
                         painterResource(R.drawable.ic_settings_chevron),
                         stringResource(R.string.settings_back),
                         Modifier.rotate(180f).size(20.dp),
+                        tint = colors.onSurface,
                     )
                 }
-                Text(stringResource(R.string.call_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = stringResource(R.string.call_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
 
-            LazyColumn(
+            CallSubtitles(
+                subtitles = subtitles,
+                messageStyle = messageStyle,
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                state = list,
-                reverseLayout = true,
-                contentPadding = PaddingValues(horizontal = 26.dp, vertical = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.Top),
-            ) {
-                items(subtitles.asReversed(), key = { it.id }) { subtitle ->
-                    if (subtitle.role == MessageRole.User) {
-                        Text(
-                            subtitle.text,
-                            modifier = Modifier.fillMaxWidth(),
-                            style = messageStyle,
-                            color = userSubtitleColor,
-                        )
-                    } else {
-                        MarkdownReply(subtitle.text, messageStyle, Modifier.fillMaxWidth(), color = assistantSubtitleColor)
-                    }
-                }
-            }
+            )
 
             Column(
                 modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 14.dp),
@@ -258,6 +249,42 @@ internal fun VoiceCallScreen(
                     }
                 }
                 Text(stringResource(R.string.call_disclosure), style = MaterialTheme.typography.labelSmall, color = secondary)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CallSubtitles(
+    subtitles: List<ChatMessage>,
+    messageStyle: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    LazyColumn(
+        modifier = modifier,
+        reverseLayout = true,
+        contentPadding = PaddingValues(start = 26.dp, end = 26.dp, top = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.Top),
+    ) {
+        // The spacing above this fixed item doubles as bottom padding. The list keeps
+        // this anchor at the bottom, or the current message when viewing older history.
+        item(key = "call-subtitles-bottom") { Box(Modifier.fillMaxWidth()) }
+        items(subtitles.asReversed(), key = { it.id }) { subtitle ->
+            if (subtitle.role == MessageRole.User) {
+                Text(
+                    subtitle.text,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = messageStyle,
+                    color = colors.onSurfaceVariant,
+                )
+            } else {
+                MarkdownReply(
+                    subtitle.text,
+                    messageStyle.copy(fontWeight = FontWeight.Medium),
+                    Modifier.fillMaxWidth(),
+                    color = colors.onSurface,
+                )
             }
         }
     }

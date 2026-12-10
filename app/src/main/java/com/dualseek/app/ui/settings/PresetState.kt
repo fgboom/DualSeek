@@ -14,6 +14,7 @@ import java.util.Collections
 import java.util.UUID
 
 private const val DefaultPresetId = "default"
+internal const val PresetHistoryMarker = "history"
 
 internal data class PromptBlock(
     val title: String = "",
@@ -24,64 +25,77 @@ internal data class PromptBlock(
 
 internal data class PromptPreset(
     val name: String = "",
-    val blocks: List<PromptBlock> = emptyList(),
+    val leadingBlocks: List<PromptBlock> = emptyList(),
+    val trailingBlocks: List<PromptBlock> = emptyList(),
     val id: String = UUID.randomUUID().toString(),
-    val historyIndex: Int = blocks.size,
 ) {
     val isDefault: Boolean get() = id == DefaultPresetId
+    val blocks: List<PromptBlock> get() = leadingBlocks + trailingBlocks
     val instructions: ChatInstructions
         get() = ChatInstructions(
-            beforeHistory = blocks.take(historyIndex).promptText(),
-            afterHistory = blocks.drop(historyIndex).promptText(),
+            beforeHistory = leadingBlocks.promptText(),
+            afterHistory = trailingBlocks.promptText(),
         )
     val rows: List<PromptBlock?>
-        get() = blocks.take(historyIndex) + listOf(null) + blocks.drop(historyIndex)
+        get() = leadingBlocks + listOf(null) + trailingBlocks
 
     fun moveRow(from: Int, to: Int): PromptPreset {
         val reordered = rows.toMutableList()
         if (from !in reordered.indices || to !in reordered.indices) return this
         Collections.swap(reordered, from, to)
-        return copy(blocks = reordered.filterNotNull(), historyIndex = reordered.indexOf(null))
+        val history = reordered.indexOf(null)
+        return copy(
+            leadingBlocks = reordered.take(history).filterNotNull(),
+            trailingBlocks = reordered.drop(history + 1).filterNotNull(),
+        )
     }
 
     fun saveBlock(block: PromptBlock): PromptPreset {
         if (blocks.any { it.id == block.id }) {
-            return copy(blocks = blocks.map { if (it.id == block.id) block else it })
+            return copy(
+                leadingBlocks = leadingBlocks.map { if (it.id == block.id) block else it },
+                trailingBlocks = trailingBlocks.map { if (it.id == block.id) block else it },
+            )
         }
         // Keep a preset with only leading prompts in that layout when adding a block.
-        val position = if (historyIndex == blocks.size) historyIndex + 1 else historyIndex
-        return copy(blocks = blocks + block, historyIndex = position)
+        return if (trailingBlocks.isEmpty()) copy(leadingBlocks = leadingBlocks + block)
+        else copy(trailingBlocks = trailingBlocks + block)
     }
 
-    fun removeBlock(id: String): PromptPreset {
-        val index = blocks.indexOfFirst { it.id == id }
-        val position = if (index in 0 until historyIndex) historyIndex - 1 else historyIndex
-        return copy(blocks = blocks.filterNot { it.id == id }, historyIndex = position)
-    }
+    fun removeBlock(id: String): PromptPreset = copy(
+        leadingBlocks = leadingBlocks.filterNot { it.id == id },
+        trailingBlocks = trailingBlocks.filterNot { it.id == id },
+    )
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put(
         "blocks",
-        JSONArray(blocks.map {
-            JSONObject().put("id", it.id).put("title", it.title).put("text", it.text).put("enabled", it.enabled)
+        JSONArray(rows.map { block ->
+            if (block == null) JSONObject().put("type", PresetHistoryMarker)
+            else JSONObject().put("id", block.id).put("title", block.title).put("text", block.text).put("enabled", block.enabled)
         }),
-    ).put("historyIndex", historyIndex)
+    )
 
     companion object {
         fun fromJson(json: JSONObject): PromptPreset {
             val blocks = json.getJSONArray("blocks")
+            val rows = List(blocks.length()) { index ->
+                val block = blocks.getJSONObject(index)
+                if (block.opt("type") == PresetHistoryMarker) null
+                else PromptBlock(
+                    title = block.getString("title"),
+                    text = block.getString("text"),
+                    enabled = block.getBoolean("enabled"),
+                    id = block.getString("id"),
+                )
+            }
+            val entries = rows.filterNotNull()
+            val history = rows.indexOf(null).takeIf { it >= 0 }
+                ?: json.optInt("historyIndex", entries.size).coerceIn(0, entries.size)
             return PromptPreset(
                 name = json.getString("name"),
-                blocks = List(blocks.length()) { index ->
-                    val block = blocks.getJSONObject(index)
-                    PromptBlock(
-                        title = block.getString("title"),
-                        text = block.getString("text"),
-                        enabled = block.getBoolean("enabled"),
-                        id = block.getString("id"),
-                    )
-                },
+                leadingBlocks = entries.take(history),
+                trailingBlocks = entries.drop(history),
                 id = json.getString("id"),
-                historyIndex = json.optInt("historyIndex", blocks.length()).coerceIn(0, blocks.length()),
             )
         }
     }
@@ -146,7 +160,7 @@ internal class PresetState(context: Context) : ViewModel() {
 private fun samplePreset(context: Context) = PromptPreset(
     id = "simple-chat",
     name = context.getString(R.string.preset_sample_name),
-    blocks = listOf(
+    leadingBlocks = listOf(
         PromptBlock(
             title = context.getString(R.string.preset_sample_reply_title),
             text = context.getString(R.string.preset_sample_reply),

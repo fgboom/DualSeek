@@ -1,11 +1,9 @@
 package com.dualseek.app.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -21,7 +19,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -44,6 +41,7 @@ internal fun ChoiceDialog(
     AppDialog(title, onDismiss) {
         Column(Modifier.fillMaxWidth().selectableGroup().padding(vertical = 4.dp)) {
             options.forEachIndexed { index, option ->
+                if (index > 0) PanelDivider()
                 ChoiceRow(option, selectedIndex == index) {
                     onChoose(index)
                     onDismiss()
@@ -55,34 +53,22 @@ internal fun ChoiceDialog(
 
 @Composable
 internal fun ChoiceRow(title: String, selected: Boolean, detail: String? = null, onClick: () -> Unit) {
-    OptionRow(title, detail, Modifier.selectable(selected, role = Role.RadioButton, onClick = onClick)) {
-        RadioButton(selected = selected, onClick = null)
-    }
+    PanelRow(
+        title = title,
+        detail = detail,
+        modifier = Modifier.selectable(selected, role = Role.RadioButton, onClick = onClick),
+        trailing = { RadioButton(selected = selected, onClick = null) },
+    )
 }
 
 @Composable
 internal fun CheckRow(title: String, checked: Boolean, detail: String? = null, onChange: (Boolean) -> Unit) {
-    OptionRow(title, detail, Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = onChange)) {
-        Checkbox(checked = checked, onCheckedChange = null)
-    }
-}
-
-@Composable
-private fun OptionRow(title: String, detail: String?, interaction: Modifier, indicator: @Composable () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).then(interaction)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        indicator()
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (detail != null) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
+    PanelRow(
+        title = title,
+        detail = detail,
+        modifier = Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = onChange),
+        trailing = { Checkbox(checked = checked, onCheckedChange = null) },
+    )
 }
 
 @Composable

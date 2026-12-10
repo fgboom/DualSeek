@@ -43,6 +43,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -77,6 +78,46 @@ private val markdownParser = Parser.builder()
     .maxOpenBlockParsers(24)
     .build()
 
+private val dialogueQuotes = listOf('「' to '」', '“' to '”')
+
+internal class MarkdownDocumentCache {
+    private val documents = LinkedHashMap<String, Node>(16, 0.75f, true)
+    private var cachedCharacters = 0
+
+    fun get(text: String): Node? = synchronized(documents) { documents[text] }
+
+    suspend fun prepareRecentReplies(messages: List<ChatMessage>) = withContext(Dispatchers.Default) {
+        messages.asReversed().asSequence()
+            .filter { it.role == MessageRole.Assistant && it.status != ReplyStatus.Streaming && it.text.isNotBlank() }
+            .take(3)
+            .forEach { message ->
+                ensureActive()
+                if (message.text.length <= 8 * 1024) parse(message.text)
+            }
+    }
+
+    fun parse(text: String): Node {
+        get(text)?.let { return it }
+        val parsed = markdownParser.parse(text)
+        if (text.length > MaxCachedDocumentCharacters) return parsed
+        return synchronized(documents) {
+            documents[text]?.let { return@synchronized it }
+            documents[text] = parsed
+            cachedCharacters += text.length
+            val oldest = documents.entries.iterator()
+            while (documents.size > MaxCachedDocuments || cachedCharacters > MarkdownCacheCharacters) {
+                cachedCharacters -= oldest.next().key.length
+                oldest.remove()
+            }
+            parsed
+        }
+    }
+}
+
+private const val MaxCachedDocuments = 64
+private const val MarkdownCacheCharacters = 256 * 1024
+private const val MaxCachedDocumentCharacters = MarkdownCacheCharacters / 4
+
 @Composable
 internal fun MarkdownReply(
     text: String,
@@ -84,18 +125,22 @@ internal fun MarkdownReply(
     modifier: Modifier = Modifier,
     color: Color = LocalContentColor.current,
     selectable: Boolean = true,
+    dialogueColor: Color = Color.Unspecified,
+    documentCache: MarkdownDocumentCache? = null,
 ) {
-    val latestText by rememberUpdatedState(text)
-    val document by produceState<Node?>(null) {
-        snapshotFlow { latestText }.conflate().collect { input ->
-            value = withContext(Dispatchers.Default) { markdownParser.parse(input) }
+    val latestInput by rememberUpdatedState(text to documentCache)
+    val document by produceState(documentCache?.get(text)) {
+        snapshotFlow { latestInput }.conflate().collect { (input, cache) ->
+            value = cache?.get(input) ?: withContext(Dispatchers.Default) {
+                cache?.parse(input) ?: markdownParser.parse(input)
+            }
         }
     }
     val textStyle = style.copy(color = color)
     val content: @Composable () -> Unit = {
         val parsed = document
         if (parsed == null) Text(text, style = textStyle)
-        else MarkdownBlocks(parsed, textStyle)
+        else MarkdownBlocks(parsed, textStyle, dialogueColor)
     }
     if (selectable) SelectionContainer(modifier, content = content)
     else Box(modifier) { content() }
@@ -105,13 +150,14 @@ internal fun MarkdownReply(
 private fun MarkdownBlocks(
     parent: Node,
     style: TextStyle,
+    dialogueColor: Color,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 9.dp)) {
         for (node in parent.children()) {
             when (node) {
-                is Paragraph -> InlineText(node, style)
+                is Paragraph -> InlineText(node, style, dialogueColor)
                 is Heading -> {
                     val scale = when (node.level) {
                         1 -> 1.45f
@@ -123,20 +169,21 @@ private fun MarkdownBlocks(
                         node,
                         style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale,
                             fontWeight = FontWeight.SemiBold),
+                        dialogueColor,
                         Modifier.semantics { heading() },
                     )
                 }
                 is FencedCodeBlock -> CodeBlock(node.literal, style)
                 is IndentedCodeBlock -> CodeBlock(node.literal, style)
-                is BulletList -> MarkdownList(node, style, node.isTight)
-                is OrderedList -> MarkdownList(node, style, node.isTight, node.markerStartNumber ?: 1)
+                is BulletList -> MarkdownList(node, style, dialogueColor, node.isTight)
+                is OrderedList -> MarkdownList(node, style, dialogueColor, node.isTight, node.markerStartNumber ?: 1)
                 is BlockQuote -> Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                     shape = RoundedCornerShape(8.dp),
                 ) {
-                    MarkdownBlocks(node, style, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp))
+                    MarkdownBlocks(node, style, dialogueColor, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp))
                 }
-                is TableBlock -> MarkdownTable(node, style)
+                is TableBlock -> MarkdownTable(node, style, dialogueColor)
                 is ThematicBreak -> HorizontalDivider()
                 is HtmlBlock -> Text(node.literal.trimEnd('\n'), style = style)
             }
@@ -145,12 +192,12 @@ private fun MarkdownBlocks(
 }
 
 @Composable
-private fun MarkdownList(list: Node, style: TextStyle, tight: Boolean, firstNumber: Int? = null) {
+private fun MarkdownList(list: Node, style: TextStyle, dialogueColor: Color, tight: Boolean, firstNumber: Int? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 8.dp)) {
         list.children().forEachIndexed { index, item ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                 Text(if (firstNumber == null) "•" else "${firstNumber.toLong() + index}.", style = style)
-                MarkdownBlocks(item, style, Modifier.weight(1f), compact = tight)
+                MarkdownBlocks(item, style, dialogueColor, Modifier.weight(1f), compact = tight)
             }
         }
     }
@@ -170,7 +217,7 @@ private fun CodeBlock(code: String, style: TextStyle) {
 }
 
 @Composable
-private fun MarkdownTable(table: TableBlock, style: TextStyle) {
+private fun MarkdownTable(table: TableBlock, style: TextStyle, dialogueColor: Color) {
     val sections = remember(table) { table.children().toList() }
     val columnCount = remember(sections) {
         sections.flatMap { it.children().toList() }.maxOfOrNull { it.children().count() } ?: 0
@@ -201,6 +248,7 @@ private fun MarkdownTable(table: TableBlock, style: TextStyle) {
                                 InlineText(
                                     cell,
                                     style.copy(textAlign = alignment, fontWeight = if (header) FontWeight.SemiBold else style.fontWeight),
+                                    dialogueColor,
                                     Modifier.weight(1f).padding(horizontal = 9.dp, vertical = 6.dp),
                                 )
                             }
@@ -214,12 +262,35 @@ private fun MarkdownTable(table: TableBlock, style: TextStyle) {
 }
 
 @Composable
-private fun InlineText(parent: Node, style: TextStyle, modifier: Modifier = Modifier) {
+private fun InlineText(parent: Node, style: TextStyle, dialogueColor: Color, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
-    val content = remember(parent, colors.primary, colors.surfaceVariant) {
-        buildAnnotatedString { appendInlines(parent, colors.primary, colors.surfaceVariant) }
+    val content = remember(parent, colors.primary, colors.surfaceVariant, dialogueColor) {
+        val rendered = buildAnnotatedString { appendInlines(parent, colors.primary, colors.surfaceVariant) }
+        rendered.withDialogueColor(dialogueColor)
     }
     Text(content, modifier = modifier, style = style)
+}
+
+private fun AnnotatedString.withDialogueColor(color: Color): AnnotatedString {
+    if (color == Color.Unspecified) return this
+    if (dialogueQuotes.none { (open, close) -> open in text && close in text }) return this
+    val codeRanges = spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }
+    val result = AnnotatedString.Builder(this)
+    val dialogueStyle = SpanStyle(color = color)
+    for ((open, close) in dialogueQuotes) {
+        val openings = ArrayDeque<Int>()
+        for ((index, char) in text.withIndex()) {
+            if (char != open && char != close) continue
+            if (codeRanges.any { index >= it.start && index < it.end }) continue
+            if (char == open) {
+                openings.addLast(index)
+            } else {
+                val start = openings.removeLastOrNull() ?: continue
+                if (start + 1 < index) result.addStyle(dialogueStyle, start + 1, index)
+            }
+        }
+    }
+    return result.toAnnotatedString()
 }
 
 private fun AnnotatedString.Builder.appendInlines(parent: Node, linkColor: Color, codeBackground: Color) {

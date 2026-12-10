@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.dualseek.app.network.DeepSeekThinking
+import com.dualseek.app.network.DefaultDeepSeekModel
 import com.dualseek.app.network.ModelKind
 import com.dualseek.app.network.ModelSelection
 import com.dualseek.app.network.ProviderFormat
@@ -22,6 +24,22 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ProviderStoreTest {
+    @Test
+    fun migrationPromotesTheSelectedDeepSeekModelsEffortToTheProvider() = withStore { context, store ->
+        val initial = store.load()
+        val pro = "deepseek-v4-pro"
+        store.write(initial.copy(selections = mapOf(ModelKind.Chat to ModelSelection(builtInDeepSeek.id, pro))))
+        val prefs = context.getSharedPreferences("model_providers", Context.MODE_PRIVATE)
+        val old = JSONObject(prefs.getString("state", "{}")!!)
+            .put("deepSeekThinking", JSONObject().put(DefaultDeepSeekModel, "low").put(pro, "max"))
+        prefs.edit().putString("state", old.toString()).apply()
+
+        val migrated = store.load()
+        assertEquals(DeepSeekThinking.Max, migrated.deepSeekThinking)
+        assertEquals("max", JSONObject(prefs.getString("state", "{}")!!).getString("deepSeekThinking"))
+        assertEquals(migrated, store.load())
+    }
+
     @Test
     fun migrationKeepsManualAndActiveModelsAndDropsUnselectedRemoteModels() = withStore { context, store ->
         val providerId = UUID.randomUUID().toString()

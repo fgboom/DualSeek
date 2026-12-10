@@ -2,14 +2,13 @@ package com.dualseek.app.ui.settings
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,17 +28,24 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.dualseek.app.R
+import com.dualseek.app.network.DeepSeekThinking
 import com.dualseek.app.network.ModelKind
+import com.dualseek.app.network.ModelSelection
 import com.dualseek.app.network.ProviderVoice
 import com.dualseek.app.network.ServiceProvider
+import com.dualseek.app.network.builtInDeepSeek
 import com.dualseek.app.network.isBuiltIn
 import com.dualseek.app.ui.components.AppPage
 import com.dualseek.app.ui.components.CheckRow
+import com.dualseek.app.ui.components.ChoiceDialog
 import com.dualseek.app.ui.components.ChoiceRow
 import com.dualseek.app.ui.components.PageContent
 import com.dualseek.app.ui.components.PageHorizontalPadding
+import com.dualseek.app.ui.components.PageRow
 import com.dualseek.app.ui.components.Panel
+import com.dualseek.app.ui.components.PanelListItem
 import com.dualseek.app.ui.components.PanelShape
+import com.dualseek.app.ui.components.PanelTitle
 import com.dualseek.app.ui.components.formFieldColors
 import kotlinx.coroutines.CancellationException
 
@@ -58,9 +64,16 @@ internal val ModelKind.icon: Int
     }
 
 @Composable
-internal fun ModelSelectionScreen(state: ProviderSettingsState, kind: ModelKind, onBack: () -> Unit) {
-    val active = state.selection(kind)
+internal fun ModelSelectionScreen(
+    state: ProviderSettingsState,
+    kind: ModelKind,
+    onBack: () -> Unit,
+    conversationSelection: ModelSelection? = null,
+    onConversationSelection: ((ModelSelection) -> Unit)? = null,
+) {
+    val active = if (onConversationSelection == null) state.selection(kind) else conversationSelection
     val configured = state.providersFor(kind).mapNotNull { provider ->
+        if (onConversationSelection != null && provider.isBuiltIn && !state.hasKey(provider.id)) return@mapNotNull null
         val models = state.modelsFor(kind, provider.id)
         if (models.isEmpty()) null else provider to models
     }
@@ -75,22 +88,34 @@ internal fun ModelSelectionScreen(state: ProviderSettingsState, kind: ModelKind,
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = PageHorizontalPadding, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (configured.isEmpty()) {
                 item { PageHint(stringResource(R.string.model_selection_empty)) }
             }
-            configured.forEach { (provider, models) ->
+            configured.forEachIndexed { groupIndex, (provider, models) ->
                 item(key = provider.id) {
                     val label = if (nameCounts.getValue(provider.name) > 1) {
                         "${provider.name} · ${provider.baseUrl}"
                     } else provider.name
-                    PageHint(label)
+                    PanelTitle(label, Modifier.padding(
+                        top = if (groupIndex == 0) 0.dp else 18.dp,
+                        bottom = 8.dp,
+                    ))
                 }
-                items(models, key = { "model/${provider.id}/$it" }) { modelId ->
+                itemsIndexed(models, key = { _, id -> "model/${provider.id}/$id" }) { index, modelId ->
                     val selected = active?.providerId == provider.id && active.modelId == modelId
-                    Panel {
-                        ChoiceRow(modelId, selected) { state.selectModel(kind, provider.id, modelId) }
+                    PanelListItem(index, models.lastIndex) {
+                        ChoiceRow(modelId, selected) {
+                            if (onConversationSelection == null) state.selectModel(kind, provider.id, modelId)
+                            else onConversationSelection(ModelSelection(provider.id, modelId))
+                        }
+                    }
+                }
+                if (kind == ModelKind.Chat && provider.id == builtInDeepSeek.id && active?.providerId == provider.id) {
+                    item(key = "deepseek-thinking") {
+                        Panel(Modifier.padding(top = 8.dp)) {
+                            DeepSeekThinkingRow(state.deepSeekThinking, state::setDeepSeekThinking)
+                        }
                     }
                 }
             }
@@ -98,19 +123,42 @@ internal fun ModelSelectionScreen(state: ProviderSettingsState, kind: ModelKind,
                 val providerId = voiceProvider.id
                 val voices = state.voicesFor(providerId)
                 item(key = "voices/$providerId") {
-                    PageHint(stringResource(R.string.voice_for_provider, voiceProvider.name))
+                    PanelTitle(
+                        stringResource(R.string.voice_for_provider, voiceProvider.name),
+                        Modifier.padding(top = 18.dp, bottom = 8.dp),
+                    )
                 }
                 if (voices.entries.isEmpty()) {
                     item(key = "voices-empty/$providerId") { PageHint(stringResource(R.string.voice_selection_empty)) }
                 }
-                items(voices.entries, key = { "voice/$providerId/${it.id}" }) { voice ->
-                    Panel {
+                itemsIndexed(voices.entries, key = { _, voice -> "voice/$providerId/${voice.id}" }) { index, voice ->
+                    PanelListItem(index, voices.entries.lastIndex) {
                         ChoiceRow(voice.name, voice.id == voices.selected) {
                             state.selectVoice(providerId, voice.id)
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeepSeekThinkingRow(effort: DeepSeekThinking, onChoose: (DeepSeekThinking) -> Unit) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    val title = stringResource(R.string.model_thinking_effort)
+    val options = DeepSeekThinking.entries.map { option ->
+        stringResource(when (option) {
+            DeepSeekThinking.Off -> R.string.model_thinking_off
+            DeepSeekThinking.Low -> R.string.model_thinking_low
+            DeepSeekThinking.High -> R.string.model_thinking_high
+            DeepSeekThinking.Max -> R.string.model_thinking_max
+        })
+    }
+    PageRow(title = title, value = options[effort.ordinal], onClick = { choosing = true })
+    if (choosing) {
+        ChoiceDialog(title, options, effort.ordinal, onDismiss = { choosing = false }) { index ->
+            onChoose(DeepSeekThinking.entries[index])
         }
     }
 }
@@ -199,18 +247,18 @@ private enum class CatalogLabels(
     @get:StringRes val title: Int,
     @get:StringRes val failed: Int,
     @get:StringRes val empty: Int,
-    @get:StringRes val allAdded: Int,
     @get:StringRes val search: Int,
     @get:StringRes val selected: Int,
     @get:StringRes val noResults: Int,
+    @get:StringRes val allAdded: Int? = null,
 ) {
     Models(
         R.string.model_import, R.string.model_fetch_error, R.string.model_import_empty,
-        R.string.model_import_all_added, R.string.model_search, R.string.model_import_selected, R.string.model_no_results,
+        R.string.model_search, R.string.model_import_selected, R.string.model_no_results,
     ),
     Voices(
         R.string.voice_import, R.string.voice_fetch_error, R.string.voice_import_empty,
-        R.string.voice_import_all_added, R.string.voice_search, R.string.voice_import_selected, R.string.voice_no_results,
+        R.string.voice_search, R.string.voice_import_selected, R.string.voice_no_results, R.string.voice_import_all_added,
     ),
 }
 
@@ -227,11 +275,12 @@ internal fun ModelImportScreen(
         provider = provider,
         ready = hasLocalCatalog || state.ready,
         needsKey = !hasLocalCatalog && provider.isBuiltIn && !state.hasKey(provider.id),
-        savedIds = state.modelsFor(kind, provider.id),
+        savedEntries = state.modelsFor(kind, provider.id),
+        manageSaved = true,
         idOf = { it },
         fetch = { state.modelCatalog(kind, provider) },
         onBack = onBack,
-        onAdd = { state.addModels(kind, provider.id, it) },
+        onSave = { state.replaceModels(kind, provider.id, it) },
     )
 }
 
@@ -243,13 +292,13 @@ internal fun VoiceImportScreen(state: ProviderSettingsState, provider: ServicePr
         provider = provider,
         ready = state.ready,
         needsKey = !state.hasKey(provider.id),
-        savedIds = state.voicesFor(provider.id).entries.map { it.id },
+        savedEntries = state.voicesFor(provider.id).entries,
         idOf = { it.id },
         nameOf = { if (it.hasName) it.name else unnamedVoice },
         detailOf = { it.id },
         fetch = { state.voiceCatalog(provider) },
         onBack = onBack,
-        onAdd = { state.addVoices(provider.id, it) },
+        onSave = { state.addVoices(provider.id, it) },
     )
 }
 
@@ -259,16 +308,20 @@ private fun <T> CatalogImportPage(
     provider: ServiceProvider,
     ready: Boolean,
     needsKey: Boolean,
-    savedIds: List<String>,
+    savedEntries: List<T>,
+    manageSaved: Boolean = false,
     idOf: (T) -> String,
     nameOf: (T) -> String = idOf,
     detailOf: (T) -> String? = { null },
     fetch: suspend () -> List<T>,
     onBack: () -> Unit,
-    onAdd: (List<T>) -> Unit,
+    onSave: (List<T>) -> Unit,
 ) {
+    val savedIds = remember(savedEntries) { savedEntries.map(idOf).toSet() }
     var query by rememberSaveable { mutableStateOf("") }
-    var checked by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var checked by rememberSaveable {
+        mutableStateOf(ArrayList(if (manageSaved) savedIds else emptySet()))
+    }
     var attempt by remember { mutableStateOf(0) }
     val catalog by produceState<CatalogResult<T>>(CatalogResult.Loading, provider, ready, needsKey, attempt) {
         value = when {
@@ -287,23 +340,23 @@ private fun <T> CatalogImportPage(
         }
     }
     val entries = (catalog as? CatalogResult.Loaded)?.entries.orEmpty()
-    val available = remember(entries, savedIds) {
-        val saved = savedIds.toHashSet()
-        entries.filterNot { idOf(it) in saved }
+    val available = remember(entries, savedEntries, manageSaved) {
+        if (manageSaved) (savedEntries + entries).distinctBy(idOf) else entries.filterNot { idOf(it) in savedIds }
     }
     val matching = remember(available, query) {
         val term = query.trim()
         available.filter { idOf(it).contains(term, ignoreCase = true) || nameOf(it).contains(term, ignoreCase = true) }
     }
     val checkedIds = remember(checked) { checked.toSet() }
-    val additions = remember(available, checkedIds) { available.filter { idOf(it) in checkedIds } }
+    val selectedEntries = remember(available, checkedIds) { available.filter { idOf(it) in checkedIds } }
     AppPage(
         title = stringResource(labels.title),
         onBack = onBack,
-        saveEnabled = additions.isNotEmpty(),
-        actionLabel = R.string.action_add,
+        saveEnabled = if (manageSaved) checkedIds != savedIds && selectedEntries.size == checkedIds.size
+            else selectedEntries.isNotEmpty(),
+        actionLabel = if (manageSaved) R.string.action_save else R.string.action_add,
         onSave = {
-            onAdd(additions)
+            onSave(selectedEntries)
             onBack()
         },
     ) {
@@ -317,32 +370,31 @@ private fun <T> CatalogImportPage(
                     TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.chat_retry)) }
                 }
                 is CatalogResult.Loaded -> {
-                    if (available.isEmpty()) {
-                        PageHint(stringResource(if (entries.isEmpty()) labels.empty else labels.allAdded))
-                    } else {
-                        TextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            label = { Text(stringResource(labels.search)) },
-                            singleLine = true,
-                            shape = PanelShape,
-                            colors = formFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        PageHint(stringResource(labels.selected, additions.size))
-                        if (matching.isEmpty()) PageHint(stringResource(labels.noResults))
-                        LazyColumn(
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            items(matching, key = { idOf(it) }) { entry ->
-                                val id = idOf(entry)
-                                Panel {
-                                    CheckRow(nameOf(entry), id in checkedIds, detailOf(entry)) { selected ->
-                                        checked = ArrayList(if (selected) checked + id else checked - id)
-                                    }
-                                }
+                    if (entries.isEmpty()) PageHint(stringResource(labels.empty))
+                    else if (available.isEmpty()) labels.allAdded?.let { PageHint(stringResource(it)) }
+                }
+            }
+            if (available.isNotEmpty()) {
+                TextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text(stringResource(labels.search)) },
+                    singleLine = true,
+                    shape = PanelShape,
+                    colors = formFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PageHint(stringResource(labels.selected, checkedIds.size))
+                if (matching.isEmpty()) PageHint(stringResource(labels.noResults))
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    itemsIndexed(matching, key = { _, entry -> idOf(entry) }) { index, entry ->
+                        val id = idOf(entry)
+                        PanelListItem(index, matching.lastIndex) {
+                            CheckRow(nameOf(entry), id in checkedIds, detailOf(entry)) { selected ->
+                                checked = ArrayList(if (selected) checked + id else checked - id)
                             }
                         }
                     }

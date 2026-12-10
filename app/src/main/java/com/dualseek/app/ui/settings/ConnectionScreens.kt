@@ -2,13 +2,13 @@ package com.dualseek.app.ui.settings
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -38,6 +39,8 @@ import com.dualseek.app.ui.components.ChoiceDialog
 import com.dualseek.app.ui.components.PageContent
 import com.dualseek.app.ui.components.PageRow
 import com.dualseek.app.ui.components.Panel
+import com.dualseek.app.ui.components.PanelDivider
+import com.dualseek.app.ui.components.PanelRow
 import com.dualseek.app.ui.components.PanelShape
 import com.dualseek.app.ui.components.formFieldColors
 
@@ -56,9 +59,7 @@ internal fun ProviderSettingsScreen(
                         state.hasKey(provider.id) -> R.string.settings_key_set
                         else -> R.string.provider_no_key
                     }
-                    if (index > 0) {
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    }
+                    if (index > 0) PanelDivider()
                     val capability = if (provider.isBuiltIn) {
                         ModelKind.entries.filter { provider.supports(it) }.joinToStringResource()
                     } else {
@@ -159,41 +160,43 @@ internal fun ProviderEditorScreen(
                         Text(stringResource(if (removeKey) R.string.provider_keep_key else R.string.settings_key_remove))
                     }
                 }
-            }
-            if (!builtIn) {
-                TextField(
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        state.clearError()
-                    },
-                    label = { Text(stringResource(R.string.provider_name)) },
-                    singleLine = true,
-                    enabled = !state.saving,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = PanelShape,
-                    colors = formFieldColors(),
-                )
-                TextField(
-                    value = url,
-                    onValueChange = {
-                        url = it
-                        state.clearError()
-                    },
-                    label = { Text(stringResource(R.string.provider_base_url)) },
-                    placeholder = { Text("https://api.example.com/v1") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    singleLine = true,
-                    enabled = !state.saving,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = PanelShape,
-                    colors = formFieldColors(),
-                )
-                Panel {
+                if (!builtIn) {
+                    PanelDivider()
+                    TextField(
+                        value = name,
+                        onValueChange = {
+                            name = it
+                            state.clearError()
+                        },
+                        label = { Text(stringResource(R.string.provider_name)) },
+                        singleLine = true,
+                        enabled = !state.saving,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = PanelShape,
+                        colors = formFieldColors(),
+                    )
+                    PanelDivider()
+                    TextField(
+                        value = url,
+                        onValueChange = {
+                            url = it
+                            state.clearError()
+                        },
+                        label = { Text(stringResource(R.string.provider_base_url)) },
+                        placeholder = { Text("https://api.example.com/v1") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        singleLine = true,
+                        enabled = !state.saving,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = PanelShape,
+                        colors = formFieldColors(),
+                    )
+                    PanelDivider()
                     PageRow(
                         title = stringResource(R.string.provider_format),
                         value = stringResource(format.label),
-                        onClick = { if (!state.saving) pickingFormat = true },
+                        enabled = !state.saving,
+                        onClick = { pickingFormat = true },
                     )
                 }
             }
@@ -234,6 +237,7 @@ internal fun ProviderEditorScreen(
                         onImport = { saveChanges { onImport(kind) } },
                         onAdd = { saveChanges { onAddModel(kind) } },
                         entryTitle = { it },
+                        onRemove = { state.removeModel(kind, provider.id, it) },
                     )
                 }
                 if (provider.supports(ModelKind.Tts)) {
@@ -277,6 +281,7 @@ private fun <T> ProviderCatalogGroup(
     onAdd: () -> Unit,
     entryTitle: (T) -> String,
     entryDetail: (T) -> String? = { null },
+    onRemove: ((T) -> Unit)? = null,
 ) {
     SettingsGroup(title) {
         if (entries.isEmpty()) {
@@ -287,14 +292,25 @@ private fun <T> ProviderCatalogGroup(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
-        entries.forEach { entry ->
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Text(entryTitle(entry), style = MaterialTheme.typography.bodyLarge)
-                entryDetail(entry)?.let { detail ->
-                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+        entries.forEachIndexed { index, entry ->
+            if (index > 0) PanelDivider()
+            val name = entryTitle(entry)
+            PanelRow(
+                title = name,
+                detail = entryDetail(entry),
+                trailing = onRemove?.let { remove ->
+                    {
+                        IconButton(onClick = { remove(entry) }, enabled = enabled) {
+                            Icon(
+                                painterResource(R.drawable.ic_history_delete),
+                                contentDescription = stringResource(R.string.model_remove_named, name),
+                            )
+                        }
+                    }
+                },
+            )
         }
+        if (entries.isNotEmpty()) PanelDivider()
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

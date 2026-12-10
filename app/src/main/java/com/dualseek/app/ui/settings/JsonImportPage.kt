@@ -33,6 +33,7 @@ internal fun <T : Any> JsonImportPage(
     @StringRes hint: Int,
     @StringRes inputLabel: Int,
     template: String,
+    @StringRes templateFields: Int,
     parse: (String) -> T,
     onBack: () -> Unit,
     onImport: (T) -> Unit,
@@ -41,6 +42,7 @@ internal fun <T : Any> JsonImportPage(
     var error by remember { mutableStateOf<JsonImportException?>(null) }
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     val copyLabel = stringResource(R.string.json_import_copy_template)
+    val copiedTemplate = documentedJsonTemplate(template, stringResource(templateFields))
     AppPage(
         title = stringResource(title),
         onBack = onBack,
@@ -65,7 +67,7 @@ internal fun <T : Any> JsonImportPage(
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
                 OutlinedButton(
-                    onClick = { clipboard?.setPrimaryClip(ClipData.newPlainText(copyLabel, template)) },
+                    onClick = { clipboard?.setPrimaryClip(ClipData.newPlainText(copyLabel, copiedTemplate)) },
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 ) { Text(copyLabel) }
             }
