@@ -58,3 +58,7 @@ Windows 下使用 `gradlew.bat :app:assembleDebug`。调试 APK 生成在 `app/b
 
 - 语音活动检测使用 Silero VAD 和 ONNX Runtime。 [Silero VAD 许可](app/src/main/assets/vad/LICENSE)
 - Markdown 渲染使用 commonmark-java。 [CommonMark 许可](app/src/main/assets/licenses/commonmark.txt)
+
+## 许可证
+
+DualSeek 的原创代码采用 [MIT 许可证](LICENSE)。你可以使用、修改、分发和商用，包括发布闭源改版。分发项目副本或实质性部分时，请保留版权和许可声明。第三方组件遵循各自的许可证。
